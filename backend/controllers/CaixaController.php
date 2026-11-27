@@ -6,6 +6,7 @@ require_once __DIR__ . '/../config/Database.php';
 require_once __DIR__ . '/../models/Caixa.php';
 require_once __DIR__ . '/../config/environment.php';
 require_once __DIR__ . '/../config/SecurityHeaders.php';
+require_once __DIR__ . '/../config/Security.php';
 
 SecurityHeaders::apply(IS_PRODUCTION);
 SecurityHeaders::applyForAPI();
@@ -256,12 +257,9 @@ class CaixaController
         }
     }
 
-    // Método auxiliar para obter usuário logado
+    // Método auxiliar para obter usuário logado (usa o mesmo JWT do resto do sistema)
     private function obterUsuarioLogado()
     {
-        // Adapte conforme seu sistema de autenticação
-        // Exemplo usando o sistema de auth existente:
-
         try {
             $headers = getallheaders();
             $authHeader = $headers['Authorization'] ?? $headers['authorization'] ?? '';
@@ -270,11 +268,14 @@ class CaixaController
                 return null;
             }
 
-            require_once __DIR__ . '/../src/Auth.php';
-            $auth = new Auth($this->database);
-            $resultado = $auth->verificarToken($authHeader);
+            if (strpos($authHeader, 'Bearer ') === 0) {
+                $authHeader = substr($authHeader, 7);
+            }
 
-            return $resultado ? $resultado['usuario_id'] : null;
+            $security = new Security($this->db);
+            $payload = $security->validateAccessToken($authHeader);
+
+            return $payload ? $payload['user_id'] : null;
         } catch (Exception $e) {
             error_log('Erro ao obter usuário logado: ' . $e->getMessage());
 

@@ -216,14 +216,9 @@ try {
     // ==========================================
 
     // 🔐 POST /auth/login - Login com bcrypt
-    if (($method === 'POST' || $method === 'OPTIONS') && $uri === '/auth/login') {
-        if ($method === 'OPTIONS') {
-            http_response_code(204);
-            exit;
-        }
-
+    // (o OPTIONS de preflight já é tratado globalmente no início do arquivo)
+    if ($method === 'POST' && $uri === '/auth/login') {
         $input = json_decode(file_get_contents('php://input'), true);
-
 
         if (!$input) {
             http_response_code(400);
@@ -239,49 +234,17 @@ try {
         exit;
     }
 
-    // 🔄 POST /auth/refresh - Renovar access token
-    if (($method === 'POST' || $method === 'OPTIONS') && $uri === '/auth/refresh') {
-        if ($method === 'OPTIONS') {
-            http_response_code(204);
-            exit;
-        }
-
-        $input = json_decode(file_get_contents('php://input'), true);
-
-        if (!$input) {
-            http_response_code(400);
-            echo json_encode([
-                'success' => false,
-                'message' => 'Dados inválidos',
-            ]);
-            exit;
-        }
-
+    // 🔄 POST /auth/refresh - Renovar access token (lido do cookie httpOnly)
+    if ($method === 'POST' && $uri === '/auth/refresh') {
         $authController = new AuthController($database);
-        $authController->refresh($input);
+        $authController->refresh();
         exit;
     }
 
-    // 🚪 POST /auth/logout - Logout (revogar tokens)
-    if (($method === 'POST' || $method === 'OPTIONS') && $uri === '/auth/logout') {
-        if ($method === 'OPTIONS') {
-            http_response_code(204);
-            exit;
-        }
-
-        $input = json_decode(file_get_contents('php://input'), true);
-
-        if (!$input) {
-            http_response_code(400);
-            echo json_encode([
-                'success' => false,
-                'message' => 'Dados inválidos',
-            ]);
-            exit;
-        }
-
+    // 🚪 POST /auth/logout - Logout (revoga o token lido do cookie httpOnly)
+    if ($method === 'POST' && $uri === '/auth/logout') {
         $authController = new AuthController($database);
-        $authController->logout($input);
+        $authController->logout();
         exit;
     }
 

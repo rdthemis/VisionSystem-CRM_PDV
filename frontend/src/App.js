@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import authService from './services/authService';
+import apiService from './services/apiService';
 import { useSessionTimeout } from './hooks/useSessionTimeout';
 import '@fortawesome/fontawesome-free/css/all.min.css';
 import Login from './components/Login';
@@ -20,11 +20,6 @@ function App() {
     const [logado, setLogado] = useState(false);
     const [carregando, setCarregando] = useState(true);
     const [telaAtual, setTelaAtual] = useState('login'); // 'login', 'dashboard', 'forgot-password', 'clientes', 'contas-receber', 'modulo-pdv'
-
-    useEffect(() => {
-        // Inicializar sistema de auth
-        authService.initialize();
-    }, []);
 
     // Verificar se já está logado ao carregar a página
     useEffect(() => {
@@ -62,10 +57,11 @@ function App() {
     
     // Função de logout
     const handleLogout = () => {
-        localStorage.removeItem('token');
-        localStorage.removeItem('user');
         setLogado(false);
         setTelaAtual('login');
+        // Revoga a sessão no backend e limpa o localStorage; apiService.logout()
+        // também redireciona para /login ao final.
+        apiService.logout();
     };
     
     // Função de navegação

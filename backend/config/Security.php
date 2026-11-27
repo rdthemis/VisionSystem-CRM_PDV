@@ -16,6 +16,8 @@ class Security
     public const RATE_LIMIT_WINDOW = 300; // 5 minutos para rate limiting
     public const RATE_LIMIT_MAX = 10; // Máximo de tentativas em 5 minutos
 
+    private const REFRESH_COOKIE_NAME = 'refreshToken';
+
     public function __construct($database = null)
     {
         $this->conn = $database;
@@ -159,6 +161,47 @@ class Security
     }
 
     // ==========================================
+    // COOKIE DO REFRESH TOKEN
+    // ==========================================
+
+    /**
+     * Grava o refresh token como cookie httpOnly — o JavaScript do front nunca
+     * tem acesso a esse valor, nem por log acidental nem por XSS.
+     *
+     * samesite 'None' é necessário quando front e back ficam em domínios
+     * diferentes (ex: front na Vercel, back no Railway). Se um dia tudo
+     * passar a rodar no mesmo domínio, pode trocar para 'Lax' ou 'Strict'.
+     */
+    public function setRefreshCookie($refreshToken)
+    {
+        setcookie(self::REFRESH_COOKIE_NAME, $refreshToken, [
+            'expires' => time() + self::REFRESH_TOKEN_EXPIRY,
+            'path' => '/auth', // só é enviado para rotas /auth/* — reduz exposição
+            'domain' => $_ENV['COOKIE_DOMAIN'] ?? '',
+            'secure' => true,
+            'httponly' => true,
+            'samesite' => 'None',
+        ]);
+    }
+
+    public function clearRefreshCookie()
+    {
+        setcookie(self::REFRESH_COOKIE_NAME, '', [
+            'expires' => time() - 3600,
+            'path' => '/auth',
+            'domain' => $_ENV['COOKIE_DOMAIN'] ?? '',
+            'secure' => true,
+            'httponly' => true,
+            'samesite' => 'None',
+        ]);
+    }
+
+    public function getRefreshTokenFromCookie()
+    {
+        return $_COOKIE[self::REFRESH_COOKIE_NAME] ?? null;
+    }
+
+    // ==========================================
     // SESSÕES E REFRESH TOKENS
     // ==========================================
 
@@ -232,7 +275,9 @@ class Security
     }
 
     /**
-     * Revogar refresh token (logout).
+     * Revogar refresh token (logout / rotação).
+     * Corrigido: comparava o token cru com a coluna que guarda hash (bug
+     * anterior fazia o DELETE/UPDATE não afetar nenhuma linha).
      */
     public function revokeRefreshToken($refreshToken)
     {
@@ -241,18 +286,18 @@ class Security
         }
 
         try {
-            // Deletar da tabela de sessões
+            $tokenHash = hash('sha256', $refreshToken);
+
             $sql = 'DELETE FROM sessoes_ativas WHERE refresh_token = ?';
             $stmt = $this->conn->prepare($sql);
-            $stmt->execute([$refreshToken]);
+            $stmt->execute([$tokenHash]);
 
-            // Limpar do usuário (se for o último)
-            $sqlUser = 'UPDATE usuarios 
-                        SET refresh_token = NULL, 
-                            refresh_token_expires = NULL 
+            $sqlUser = 'UPDATE usuarios
+                        SET refresh_token = NULL,
+                            refresh_token_expires = NULL
                         WHERE refresh_token = ?';
             $stmtUser = $this->conn->prepare($sqlUser);
-            $stmtUser->execute([$refreshToken]);
+            $stmtUser->execute([$tokenHash]);
 
             return true;
         } catch (Exception $e) {

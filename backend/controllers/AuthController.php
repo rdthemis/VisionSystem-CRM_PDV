@@ -30,29 +30,15 @@ class AuthController
                 sendErrorResponse($validation['message'], 400);
             }
 
-            // 2. SANITIZAR INPUTS
+            // 2. SANITIZAR E VALIDAR INPUTS
             $email = InputValidator::sanitizeEmail($dados['email']);
             $senha = $dados['senha']; // Senha não sanitiza (vai pro bcrypt)
 
-            // 3. VALIDAR EMAIL
             if (!InputValidator::validateEmail($email)) {
                 sendErrorResponse('Email inválido', 400);
             }
 
-            $email = $this->security->sanitize($dados['email']);
-            $senha = $dados['senha']; // Não sanitizar senha
             $ipAddress = $this->security->getClientIp();
-
-            // Validar email
-            if (!$this->security->isValidEmail($email)) {
-                http_response_code(400);
-                echo json_encode([
-                    'success' => false,
-                    'message' => 'Email inválido',
-                ]);
-
-                return;
-            }
 
             // 1️⃣ VERIFICAR RATE LIMIT
             if (!$this->security->checkRateLimit($email, $ipAddress)) {
@@ -137,7 +123,7 @@ class AuthController
 
             $refreshToken = $this->security->generateRefreshToken();
 
-            // 6️⃣ SALVAR REFRESH TOKEN
+            // 6️⃣ SALVAR REFRESH TOKEN E ENVIAR COMO COOKIE HTTPONLY
             $userAgent = $_SERVER['HTTP_USER_AGENT'] ?? 'Unknown';
             $this->security->saveRefreshToken(
                 $dadosUsuario['id'],
@@ -145,6 +131,7 @@ class AuthController
                 $ipAddress,
                 $userAgent
             );
+            $this->security->setRefreshCookie($refreshToken);
 
             // 7️⃣ ATUALIZAR INFORMAÇÕES DE LOGIN
             $this->atualizarUltimoLogin($dadosUsuario['id'], $ipAddress);
@@ -161,14 +148,13 @@ class AuthController
                 ['email' => $email]
             );
 
-            // 🔟 RETORNAR RESPOSTA
+            // 🔟 RETORNAR RESPOSTA — sem refreshToken no corpo (vai só no cookie)
             http_response_code(200);
             echo json_encode([
                 'success' => true,
                 'message' => 'Login realizado com sucesso',
                 'data' => [
                     'accessToken' => $accessToken,
-                    'refreshToken' => $refreshToken,
                     'expiresIn' => Security::ACCESS_TOKEN_EXPIRY,
                     'user' => [
                         'id' => $dadosUsuario['id'],
@@ -190,44 +176,57 @@ class AuthController
     }
 
     /**
-     * 🔄 REFRESH TOKEN - Renovar access token.
+     * 🔄 REFRESH TOKEN — lê do cookie httpOnly, rotaciona (revoga o antigo
+     * e emite um novo) e devolve um novo access token.
      */
-    public function refresh($dados)
+    public function refresh()
     {
         try {
-            if (empty($dados['refreshToken'])) {
-                http_response_code(400);
-                echo json_encode([
-                    'success' => false,
-                    'message' => 'Refresh token não fornecido',
-                ]);
+            $refreshToken = $this->security->getRefreshTokenFromCookie();
 
-                return;
-            }
-
-            $refreshToken = $dados['refreshToken'];
-
-            // Validar refresh token
-            $usuario = $this->security->validateRefreshToken($refreshToken);
-
-            if (!$usuario) {
+            if (!$refreshToken) {
                 http_response_code(401);
                 echo json_encode([
                     'success' => false,
-                    'message' => 'Refresh token inválido ou expirado',
+                    'message' => 'Sessão não encontrada',
                 ]);
 
                 return;
             }
 
-            // Gerar novo access token
+            $usuario = $this->security->validateRefreshToken($refreshToken);
+
+            if (!$usuario) {
+                $this->security->clearRefreshCookie();
+
+                http_response_code(401);
+                echo json_encode([
+                    'success' => false,
+                    'message' => 'Sessão expirada ou inválida',
+                ]);
+
+                return;
+            }
+
+            // Rotação: revoga o token usado e emite um novo
+            $this->security->revokeRefreshToken($refreshToken);
+
+            $novoRefreshToken = $this->security->generateRefreshToken();
+            $userAgent = $_SERVER['HTTP_USER_AGENT'] ?? 'Unknown';
+            $this->security->saveRefreshToken(
+                $usuario['id'],
+                $novoRefreshToken,
+                $this->security->getClientIp(),
+                $userAgent
+            );
+            $this->security->setRefreshCookie($novoRefreshToken);
+
             $accessToken = $this->security->generateAccessToken(
                 $usuario['id'],
                 $usuario['email'],
                 $usuario['nome']
             );
 
-            // Log
             $this->security->logSecurityEvent(
                 $usuario['id'],
                 'token_refresh',
@@ -258,37 +257,27 @@ class AuthController
     }
 
     /**
-     * 🚪 LOGOUT - Revogar tokens.
+     * 🚪 LOGOUT — lê o refresh token do cookie, revoga no banco e limpa o cookie.
      */
-    public function logout($dados)
+    public function logout()
     {
         try {
-            if (empty($dados['refreshToken'])) {
-                http_response_code(400);
-                echo json_encode([
-                    'success' => false,
-                    'message' => 'Refresh token não fornecido',
-                ]);
+            $refreshToken = $this->security->getRefreshTokenFromCookie();
 
-                return;
+            if ($refreshToken) {
+                $usuario = $this->security->validateRefreshToken($refreshToken);
+                $this->security->revokeRefreshToken($refreshToken);
+
+                if ($usuario) {
+                    $this->security->logSecurityEvent(
+                        $usuario['id'],
+                        'logout',
+                        $this->security->getClientIp()
+                    );
+                }
             }
 
-            $refreshToken = $dados['refreshToken'];
-
-            // Buscar usuário antes de revogar
-            $usuario = $this->security->validateRefreshToken($refreshToken);
-
-            // Revogar token
-            $this->security->revokeRefreshToken($refreshToken);
-
-            // Log
-            if ($usuario) {
-                $this->security->logSecurityEvent(
-                    $usuario['id'],
-                    'logout',
-                    $this->security->getClientIp()
-                );
-            }
+            $this->security->clearRefreshCookie();
 
             http_response_code(200);
             echo json_encode([
@@ -377,8 +366,10 @@ class AuthController
             $novoHash = $this->security->hashPassword($dados['senhaNova']);
             $this->atualizarHashSenha($userId, $dados['senhaNova']);
 
-            // Revogar todas as sessões (forçar novo login)
+            // Revogar todas as sessões (forçar novo login) e limpar o cookie
+            // da sessão atual, já que o refresh token dela também foi revogado
             $this->security->revokeAllUserSessions($userId);
+            $this->security->clearRefreshCookie();
 
             // Log
             $this->security->logSecurityEvent(

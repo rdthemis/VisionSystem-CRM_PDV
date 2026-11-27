@@ -4,63 +4,79 @@ import { useEffect, useCallback, useRef } from 'react';
 import { apiService } from '../services/apiService';
 import Logger from '../utils/Logger';
 
+// Eventos que resetam o contador de inatividade
+const ACTIVITY_EVENTS = ['mousedown', 'keydown', 'scroll', 'touchstart'];
+
+// Intervalo mínimo entre resets do timer (evita recriar os setTimeout a cada pixel de scroll/mousemove)
+const DEBOUNCE_MS = 1000;
+
 export const useSessionTimeout = (timeoutMinutes = 60) => {
     const timeoutRef = useRef(null);
     const warningRef = useRef(null);
+    const lastResetRef = useRef(0);
 
     const logout = useCallback(async () => {
         try {
+            // apiService.logout() já revoga a sessão no backend (via cookie),
+            // limpa o localStorage e redireciona para /login.
             await apiService.logout();
         } catch (error) {
-            Logger.error('Erro ao fazer logout:', { erro: error });
+            Logger.error('Erro ao fazer logout por inatividade:', { erro: error });
         }
-
-        // Limpar dados locais
-        localStorage.removeItem('token');
-        localStorage.removeItem('user');
-
-        // Recarregar a página para voltar ao login
-        window.location.reload();
     }, []);
 
-    const resetTimeout = useCallback(() => {
-        // Limpar timeouts anteriores
+    const clearTimers = useCallback(() => {
         if (timeoutRef.current) clearTimeout(timeoutRef.current);
         if (warningRef.current) clearTimeout(warningRef.current);
+    }, []);
 
-        // Aviso 2 minutos antes
+    const startTimers = useCallback(() => {
+        clearTimers();
+
+        // Aviso 2 minutos antes (não bloqueia a thread como window.confirm)
+        const warningMs = Math.max((timeoutMinutes - 2) * 60 * 1000, 0);
         warningRef.current = setTimeout(() => {
-            const continuar = window.confirm(
-                'Sua sessão expirará em 2 minutos. Deseja continuar?'
-            );
-            if (continuar) {
-                resetTimeout();
-            }
-        }, (timeoutMinutes - 2) * 60 * 1000);
+            Logger.info('Sessão expira em 2 minutos por inatividade', { info: 'aviso de sessão' });
+        }, warningMs);
 
         // Timeout final
         timeoutRef.current = setTimeout(() => {
-            alert('Sua sessão expirou por inatividade');
+            Logger.info('Sessão expirada por inatividade', { info: 'logout automático' });
             logout();
         }, timeoutMinutes * 60 * 1000);
-    }, [timeoutMinutes, logout]);
+    }, [timeoutMinutes, logout, clearTimers]);
+
+    const resetTimeout = useCallback(() => {
+        const now = Date.now();
+        if (now - lastResetRef.current < DEBOUNCE_MS) {
+            return;
+        }
+        lastResetRef.current = now;
+        startTimers();
+    }, [startTimers]);
 
     useEffect(() => {
-        // Eventos que resetam o timeout
-        const events = ['mousedown', 'keydown', 'scroll', 'touchstart'];
-
-        events.forEach(event => {
-            document.addEventListener(event, resetTimeout);
+        ACTIVITY_EVENTS.forEach(event => {
+            document.addEventListener(event, resetTimeout, { passive: true });
         });
 
-        resetTimeout(); // Iniciar timeout
+        // Volta a contar do zero quando a aba/computador acorda de segundo plano,
+        // em vez de confiar apenas em timers que podem não disparar durante o sleep
+        const handleVisibility = () => {
+            if (document.visibilityState === 'visible') {
+                startTimers();
+            }
+        };
+        document.addEventListener('visibilitychange', handleVisibility);
+
+        startTimers(); // Iniciar contagem
 
         return () => {
-            events.forEach(event => {
+            ACTIVITY_EVENTS.forEach(event => {
                 document.removeEventListener(event, resetTimeout);
             });
-            if (timeoutRef.current) clearTimeout(timeoutRef.current);
-            if (warningRef.current) clearTimeout(warningRef.current);
+            document.removeEventListener('visibilitychange', handleVisibility);
+            clearTimers();
         };
-    }, [resetTimeout]);
+    }, [resetTimeout, startTimers, clearTimers]);
 };

@@ -8,12 +8,8 @@ RewriteCond %{REQUEST_FILENAME} !-f
 RewriteCond %{REQUEST_FILENAME} !-d
 RewriteRule ^(.*)$ index.php [QSA,L]
 
-# Configurações de CORS
-Header always set Access-Control-Allow-Origin "http://localhost:3000"
-Header always set Access-Control-Allow-Methods "GET, POST, PUT, DELETE, OPTIONS, PATCH"
-Header always set Access-Control-Allow-Headers "Content-Type, Authorization, X-Requested-With, Accept"
-Header always set Access-Control-Allow-Credentials "true"
-
-# Responder a requisições OPTIONS
-RewriteCond %{REQUEST_METHOD} OPTIONS
-RewriteRule ^(.*)$ $1 [R=200,L]
+# CORS e o preflight OPTIONS são tratados inteiramente pelo PHP
+# (config/SecurityHeaders.php + o bootstrap de index.php), que valida a
+# Origin contra um allowlist. Não duplicar aqui: estas diretivas "Header
+# always set" rodavam DEPOIS do PHP e sobrescreviam o Origin calculado com
+# um valor fixo de localhost, quebrando o CORS em produção.

@@ -38,9 +38,11 @@ class ApiService {
     }
 
     /**
-     * Requisição genérica
+     * Requisição genérica. Em caso de 401 por token expirado, tenta renovar
+     * o access token (via cookie httpOnly do refresh token) uma única vez
+     * e repete a requisição original antes de desistir.
      */
-    async request(endpoint, options = {}) {
+    async request(endpoint, options = {}, isRetry = false) {
         const url = `${API_BASE_URL}${endpoint}`;
 
         const config = {
@@ -50,8 +52,8 @@ class ApiService {
                 ...options.headers,
             },
             mode: 'cors',
-                credentials: 'include',
-            };
+            credentials: 'include',
+        };
 
         if (options.body && typeof options.body === 'object') {
             config.body = JSON.stringify(options.body);
@@ -72,10 +74,16 @@ class ApiService {
 
             const data = await response.json();
 
-            // Se 401 e TOKEN_EXPIRED, tentar renovar (implementar depois)
-            if (response.status === 401 && data.code === 'TOKEN_EXPIRED') {
-                Logger.info('Token expirado, precisa renovar...', {info: "Token expirado, precisa renovar..."});
-                // TODO: Implementar renovação automática
+            // Token expirado: tenta renovar uma vez e repete a requisição original
+            if (response.status === 401 && data.code === 'TOKEN_EXPIRED' && !isRetry) {
+                Logger.info('Token expirado, renovando...', { info: 'Token expirado, renovando...' });
+                try {
+                    await this.refreshToken();
+                    return this.request(endpoint, options, true);
+                } catch (refreshError) {
+                    // refreshToken() já faz logout se a renovação falhar
+                    throw refreshError;
+                }
             }
 
             if (!response.ok && !data.success) {
@@ -152,13 +160,13 @@ class ApiService {
             const resultado = await this.post('/auth/login', { email, senha });
 
             if (resultado.success && resultado.data) {
-                // Extrair tokens
-                const { accessToken, refreshToken, user } = resultado.data;
+                // Extrair tokens (o refresh token não vem mais no JSON: o backend
+                // já o envia em um cookie httpOnly próprio)
+                const { accessToken, user } = resultado.data;
 
                 if (accessToken) {
                     // Salvar no localStorage
                     localStorage.setItem('token', accessToken);
-                    localStorage.setItem('refreshToken', refreshToken);
                     localStorage.setItem('user', JSON.stringify(user));
 
                     // Configurar token na classe
@@ -190,17 +198,14 @@ class ApiService {
      */
     async logout() {
         try {
-            const refreshToken = localStorage.getItem('refreshToken');
-            
-            if (refreshToken) {
-                await this.post('/auth/logout', { refreshToken });
-            }
+            // O refresh token vai no cookie httpOnly (credentials: 'include'),
+            // o backend lê e revoga de lá — não precisa mais mandar no corpo.
+            await this.post('/auth/logout', {});
         } catch (error) {
             Logger.error('Erro no logout:', { erro: error });
         } finally {
             // Limpar dados locais
             localStorage.removeItem('token');
-            localStorage.removeItem('refreshToken');
             localStorage.removeItem('user');
             this.setAuthToken(null);
 
@@ -229,13 +234,8 @@ class ApiService {
      */
     async refreshToken() {
         try {
-            const refreshToken = localStorage.getItem('refreshToken');
-            
-            if (!refreshToken) {
-                throw new Error('Refresh token não encontrado');
-            }
-
-            const resultado = await this.post('/auth/refresh', { refreshToken });
+            // O refresh token vem do cookie httpOnly, não precisa mandar nada no corpo
+            const resultado = await this.post('/auth/refresh', {});
 
             if (resultado.success && resultado.data.accessToken) {
                 const newToken = resultado.data.accessToken;
