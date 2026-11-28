@@ -299,6 +299,21 @@ class Caixa
                     'Saldo final: R$' => $saldoFinal,
                 ]);
 
+                // Monta o resumo detalhado (vendas por forma de pagamento, à
+                // vista/a prazo, movimentos manuais e reconciliação de
+                // dinheiro) e enfileira a comanda de fechamento para o
+                // agente de impressão da loja buscar — tudo automático,
+                // sem precisar de uma segunda chamada do frontend.
+                $resumo = $this->obterFechamentoResumo($caixaAberto['id']);
+                if ($resumo['success']) {
+                    $this->enfileirarImpressaoFechamento($caixaAberto['id'], $resumo['data']);
+                } else {
+                    Logger::error('Falha ao montar resumo de fechamento para impressão', [
+                        'Caixa ID' => $caixaAberto['id'],
+                        'Erro' => $resumo['message'] ?? null,
+                    ]);
+                }
+
                 return [
                     'success' => true,
                     'message' => 'Caixa fechado com sucesso',
@@ -307,6 +322,7 @@ class Caixa
                         'saldo_inicial' => $caixaAberto['saldo_inicial'],
                         'saldo_final' => $saldoFinal,
                         'data_fechamento' => date('Y-m-d H:i:s'),
+                        'fechamento' => $resumo['data'] ?? null,
                     ],
                 ];
             }
@@ -407,6 +423,178 @@ class Caixa
             ]);
 
             return [];
+        }
+    }
+
+    /**
+     * Resumo detalhado para a comanda de fechamento de caixa: vendas
+     * finalizadas dentro da janela exata de abertura→fechamento desta
+     * sessão (não por data de calendário — assim um caixa fica certo
+     * mesmo virando a meia-noite ou havendo mais de uma sessão no dia),
+     * separadas por forma de pagamento e à vista/a prazo; movimentos
+     * manuais (sangria/reforço, sem pedido vinculado) com descrição; e a
+     * reconciliação do dinheiro físico esperado na gaveta.
+     *
+     * Importante: toda venda (dinheiro, cartão, PIX) já gera um
+     * caixa_movimentos 'entrada' com pedido_id preenchido (ver
+     * adicionarMovimento() e o fluxo de pagamento no frontend) — então
+     * aqui tratamos como "manual" só o que NÃO tem pedido_id, pra não
+     * misturar venda com reforço/ajuste de caixa.
+     */
+    public function obterFechamentoResumo($caixaId)
+    {
+        try {
+            $stmt = $this->conn->prepare("SELECT * FROM {$this->table_caixa} WHERE id = ?");
+            $stmt->execute([$caixaId]);
+            $caixa = $stmt->fetch(PDO::FETCH_ASSOC);
+
+            if (!$caixa) {
+                return ['success' => false, 'message' => 'Caixa não encontrado'];
+            }
+
+            $inicio = $caixa['data_abertura'];
+            $fim = $caixa['data_fechamento'] ?? date('Y-m-d H:i:s');
+
+            // Vendas finalizadas dentro da janela desta sessão, por forma de pagamento
+            $sqlVendas = "SELECT
+                            COALESCE(forma_pagamento, 'nao_informado') AS forma_pagamento,
+                            COUNT(*) AS quantidade,
+                            SUM(total) AS valor_total
+                          FROM pedidos
+                          WHERE status = 'finalizado'
+                            AND created_at BETWEEN ? AND ?
+                          GROUP BY forma_pagamento";
+            $stmt = $this->conn->prepare($sqlVendas);
+            $stmt->execute([$inicio, $fim]);
+            $linhas = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+            $porForma = [];
+            foreach ($linhas as $linha) {
+                $porForma[$linha['forma_pagamento']] = [
+                    'forma_pagamento' => $linha['forma_pagamento'],
+                    'quantidade' => (int) $linha['quantidade'],
+                    'valor_total' => (float) $linha['valor_total'],
+                ];
+            }
+
+            $formasCanonicas = ['dinheiro', 'pix', 'cartao_debito', 'cartao_credito', 'prazo'];
+            $resumoFormas = [];
+            foreach ($formasCanonicas as $forma) {
+                $resumoFormas[] = $porForma[$forma] ?? [
+                    'forma_pagamento' => $forma,
+                    'quantidade' => 0,
+                    'valor_total' => 0.0,
+                ];
+                unset($porForma[$forma]);
+            }
+            foreach ($porForma as $extra) {
+                $resumoFormas[] = $extra;
+            }
+
+            $totalVendas = 0;
+            $totalAPrazo = 0;
+            $totalDinheiro = 0;
+            foreach ($resumoFormas as $item) {
+                $totalVendas += $item['valor_total'];
+                if ($item['forma_pagamento'] === 'prazo') {
+                    $totalAPrazo += $item['valor_total'];
+                }
+                if ($item['forma_pagamento'] === 'dinheiro') {
+                    $totalDinheiro += $item['valor_total'];
+                }
+            }
+            $totalAVista = $totalVendas - $totalAPrazo;
+
+            // Movimentos manuais desta sessão (sangria, reforço, ajuste — sem pedido vinculado)
+            $sqlManuais = "SELECT cm.id, cm.tipo, cm.valor, cm.descricao, cm.categoria, cm.created_at,
+                                  u.nome AS usuario_nome
+                           FROM {$this->table_movimentos} cm
+                           LEFT JOIN usuarios u ON cm.usuario_id = u.id
+                           WHERE cm.caixa_id = ? AND cm.pedido_id IS NULL
+                           ORDER BY cm.created_at ASC";
+            $stmt = $this->conn->prepare($sqlManuais);
+            $stmt->execute([$caixaId]);
+            $movimentosManuais = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+            $entradasManuais = [];
+            $saidasManuais = [];
+            $totalEntradasManuais = 0;
+            $totalSaidasManuais = 0;
+            foreach ($movimentosManuais as $mov) {
+                $mov['valor'] = (float) $mov['valor'];
+                if ($mov['tipo'] === 'entrada') {
+                    $entradasManuais[] = $mov;
+                    $totalEntradasManuais += $mov['valor'];
+                } else {
+                    $saidasManuais[] = $mov;
+                    $totalSaidasManuais += $mov['valor'];
+                }
+            }
+
+            // Saídas ligadas a um pedido (raro, ex: estorno) também tiram dinheiro
+            // físico da gaveta — soma à parte pra não perder isso da conferência
+            $sqlSaidasVinculadas = "SELECT cm.id, cm.valor, cm.descricao, cm.categoria, cm.created_at,
+                                           u.nome AS usuario_nome
+                                    FROM {$this->table_movimentos} cm
+                                    LEFT JOIN usuarios u ON cm.usuario_id = u.id
+                                    WHERE cm.caixa_id = ? AND cm.tipo = 'saida' AND cm.pedido_id IS NOT NULL
+                                    ORDER BY cm.created_at ASC";
+            $stmt = $this->conn->prepare($sqlSaidasVinculadas);
+            $stmt->execute([$caixaId]);
+            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $saida) {
+                $saida['valor'] = (float) $saida['valor'];
+                $saidasManuais[] = $saida;
+                $totalSaidasManuais += $saida['valor'];
+            }
+
+            $saldoInicial = (float) $caixa['saldo_inicial'];
+            $saldoDinheiroApurado = $saldoInicial + $totalDinheiro + $totalEntradasManuais - $totalSaidasManuais;
+
+            return [
+                'success' => true,
+                'data' => [
+                    'caixa_id' => (int) $caixa['id'],
+                    'data_abertura' => $caixa['data_abertura'],
+                    'data_fechamento' => $caixa['data_fechamento'],
+                    'status' => $caixa['status'],
+                    'saldo_inicial' => $saldoInicial,
+                    'por_forma_pagamento' => $resumoFormas,
+                    'total_vendas' => $totalVendas,
+                    'total_avista' => $totalAVista,
+                    'total_aprazo' => $totalAPrazo,
+                    'entradas_manuais' => $entradasManuais,
+                    'saidas_manuais' => $saidasManuais,
+                    'total_entradas_manuais' => $totalEntradasManuais,
+                    'total_saidas_manuais' => $totalSaidasManuais,
+                    'saldo_dinheiro_apurado' => $saldoDinheiroApurado,
+                ],
+            ];
+        } catch (Exception $e) {
+            Logger::error('Erro ao montar resumo de fechamento', [
+                'Erro: ' => $e->getMessage(),
+            ]);
+
+            return ['success' => false, 'message' => 'Erro ao montar resumo de fechamento'];
+        }
+    }
+
+    /**
+     * Enfileira a comanda de fechamento para o agente de impressão da loja
+     * buscar (mesmo esquema de polling usado para comandas de pedido, ver
+     * ImpressaoController::pendentesFechamento()).
+     */
+    private function enfileirarImpressaoFechamento($caixaId, array $resumo)
+    {
+        try {
+            $stmt = $this->conn->prepare(
+                'INSERT INTO fechamentos_impressao (caixa_id, dados) VALUES (?, ?)'
+            );
+            $stmt->execute([$caixaId, json_encode($resumo, JSON_UNESCAPED_UNICODE)]);
+        } catch (Exception $e) {
+            Logger::error('Erro ao enfileirar impressão de fechamento', [
+                'Caixa ID' => $caixaId,
+                'Erro' => $e->getMessage(),
+            ]);
         }
     }
 }

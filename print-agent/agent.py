@@ -32,7 +32,7 @@ from pathlib import Path
 
 import requests
 
-from comanda import EmpresaConfig, montar_comanda
+from comanda import EmpresaConfig, montar_comanda, montar_fechamento
 
 PASTA_AGENTE = Path(__file__).resolve().parent
 
@@ -104,6 +104,26 @@ class ClienteApi:
         )
         resp.raise_for_status()
 
+    def buscar_pendentes_fechamento(self) -> list[dict]:
+        resp = self.sessao.get(f"{self.base_url}/impressao/fechamento/pendentes", timeout=15)
+        resp.raise_for_status()
+        dados = resp.json()
+        if not dados.get("success"):
+            raise RuntimeError(dados.get("message", "resposta sem success=true"))
+        return dados.get("fechamentos", [])
+
+    def confirmar_fechamento(self, fila_id: int) -> None:
+        resp = self.sessao.post(f"{self.base_url}/impressao/fechamento/{fila_id}/concluir", timeout=15)
+        resp.raise_for_status()
+
+    def reportar_erro_fechamento(self, fila_id: int, mensagem: str) -> None:
+        resp = self.sessao.post(
+            f"{self.base_url}/impressao/fechamento/{fila_id}/erro",
+            json={"mensagem": mensagem[:255]},
+            timeout=15,
+        )
+        resp.raise_for_status()
+
 
 def processar_um_ciclo(api: ClienteApi, empresa: EmpresaConfig, printer_name: str) -> int:
     """Busca os pendentes, imprime cada um, confirma/reporta erro. Retorna quantos pedidos processou."""
@@ -141,6 +161,43 @@ def _tentar_reportar_erro(api: ClienteApi, pedido_id: int, mensagem: str) -> Non
         api.reportar_erro(pedido_id, mensagem)
     except Exception:
         log.exception("Além de falhar a impressão do pedido %s, falhei ao reportar o erro pro backend", pedido_id)
+
+
+def processar_fechamentos(api: ClienteApi, empresa: EmpresaConfig, printer_name: str) -> int:
+    """Busca comandas de fechamento de caixa pendentes, imprime e confirma. Mesmo padrão de processar_um_ciclo."""
+    from printer_windows import ImpressoraWindowsError, imprimir_raw
+
+    fechamentos = api.buscar_pendentes_fechamento()
+    if not fechamentos:
+        return 0
+
+    log.info("Encontrei %d comanda(s) de fechamento de caixa pendente(s).", len(fechamentos))
+
+    for fechamento in fechamentos:
+        fila_id = fechamento["fila_id"]
+        caixa_id = fechamento.get("caixa_id", fila_id)
+        try:
+            dados = montar_fechamento(fechamento, empresa)
+            imprimir_raw(printer_name, dados, job_name=f"Fechamento Caixa {caixa_id}")
+            api.confirmar_fechamento(fila_id)
+            log.info("Fechamento do caixa %s (fila_id=%s) impresso e confirmado.", caixa_id, fila_id)
+        except ImpressoraWindowsError as e:
+            log.error("Falha ao imprimir fechamento do caixa %s (fila_id=%s): %s", caixa_id, fila_id, e)
+            _tentar_reportar_erro_fechamento(api, fila_id, str(e))
+        except Exception as e:
+            log.exception("Erro inesperado processando fechamento do caixa %s (fila_id=%s)", caixa_id, fila_id)
+            _tentar_reportar_erro_fechamento(api, fila_id, str(e))
+
+    return len(fechamentos)
+
+
+def _tentar_reportar_erro_fechamento(api: ClienteApi, fila_id: int, mensagem: str) -> None:
+    try:
+        api.reportar_erro_fechamento(fila_id, mensagem)
+    except Exception:
+        log.exception(
+            "Além de falhar a impressão do fechamento (fila_id=%s), falhei ao reportar o erro pro backend", fila_id
+        )
 
 
 def main() -> None:
@@ -187,6 +244,7 @@ def main() -> None:
 
     if args.uma_vez:
         processar_um_ciclo(api, empresa, printer_name)
+        processar_fechamentos(api, empresa, printer_name)
         return
 
     while not _parar:
@@ -196,6 +254,13 @@ def main() -> None:
             log.warning("Falha ao falar com o backend (tentarei de novo no próximo ciclo): %s", e)
         except Exception:
             log.exception("Erro inesperado no ciclo do agente (continuando)")
+
+        try:
+            processar_fechamentos(api, empresa, printer_name)
+        except requests.RequestException as e:
+            log.warning("Falha ao buscar fechamentos de caixa (tentarei de novo no próximo ciclo): %s", e)
+        except Exception:
+            log.exception("Erro inesperado processando fechamentos de caixa (continuando)")
 
         for _ in range(intervalo):
             if _parar:

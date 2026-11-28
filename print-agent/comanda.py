@@ -333,3 +333,127 @@ def montar_comanda(pedido: dict, empresa: EmpresaConfig) -> bytes:
     p.cut(partial=True)
 
     return p.get_bytes()
+
+
+_LABELS_FORMA_PAGAMENTO = {
+    "dinheiro": "Dinheiro",
+    "pix": "PIX",
+    "cartao_debito": "Cartão Débito",
+    "cartao_credito": "Cartão Crédito",
+    "prazo": "A Prazo",
+}
+
+
+def montar_fechamento(fechamento: dict, empresa: EmpresaConfig) -> bytes:
+    """
+    Monta a comanda de FECHAMENTO DE CAIXA: vendas por forma de pagamento,
+    à vista x a prazo, entradas/saídas manuais com descrição, e a
+    reconciliação do dinheiro físico esperado na gaveta.
+
+    `fechamento` é o dicionário retornado por
+    backend/models/Caixa.php::obterFechamentoResumo() (ver
+    ImpressaoController::pendentesFechamento()).
+    """
+    p = ComandaPrinterBuffer(columns=empresa.colunas)
+    p.initialize()
+
+    # Cabeçalho
+    p.align_center()
+    p.bold(True)
+    p.line(empresa.nome)
+    p.bold(False)
+    p.normal()
+    if empresa.endereco:
+        p.line(empresa.endereco)
+    if empresa.telefone:
+        p.line(f"Fone: {empresa.telefone}")
+    p.double_separator()
+
+    p.bold(True)
+    p.line("FECHAMENTO DE CAIXA")
+    p.line(f"Caixa #{fechamento.get('caixa_id', '---')}")
+    p.bold(False)
+    p.normal()
+
+    abertura = fechamento.get("data_abertura") or "---"
+    fechamento_em = fechamento.get("data_fechamento") or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    p.line(f"Abertura:    {abertura}")
+    p.line(f"Fechamento:  {fechamento_em}")
+    p.align_left()
+
+    # Vendas por forma de pagamento
+    p.separator()
+    p.bold(True)
+    p.line("VENDAS POR FORMA DE PAGAMENTO")
+    p.bold(False)
+    for item in fechamento.get("por_forma_pagamento", []):
+        forma = item.get("forma_pagamento", "")
+        label = _LABELS_FORMA_PAGAMENTO.get(forma, forma.upper() if forma else "---")
+        qtd = item.get("quantidade", 0)
+        valor = float(item.get("valor_total", 0) or 0)
+        p.two_columns(f"{label} ({qtd}):", formatar_valor(valor))
+
+    p.separator()
+    p.two_columns("TOTAL A VISTA:", formatar_valor(float(fechamento.get("total_avista", 0) or 0)))
+    p.two_columns("TOTAL A PRAZO:", formatar_valor(float(fechamento.get("total_aprazo", 0) or 0)))
+    p.bold(True)
+    total_vendas = float(fechamento.get("total_avista", 0) or 0) + float(fechamento.get("total_aprazo", 0) or 0)
+    p.two_columns("TOTAL VENDIDO:", formatar_valor(total_vendas))
+    p.bold(False)
+
+    # Entradas manuais
+    entradas = fechamento.get("entradas_manuais") or []
+    if entradas:
+        p.feed(1)
+        p.separator()
+        p.bold(True)
+        p.line("ENTRADAS MANUAIS")
+        p.bold(False)
+        for mov in entradas:
+            desc = str(mov.get("descricao") or mov.get("categoria") or "Entrada")
+            p.two_columns(desc[: empresa.colunas - 11], formatar_valor(float(mov.get("valor", 0) or 0)))
+        p.two_columns("TOTAL ENTRADAS:", formatar_valor(float(fechamento.get("total_entradas_manuais", 0) or 0)))
+
+    # Saídas manuais
+    saidas = fechamento.get("saidas_manuais") or []
+    if saidas:
+        p.feed(1)
+        p.separator()
+        p.bold(True)
+        p.line("SAIDAS MANUAIS")
+        p.bold(False)
+        for mov in saidas:
+            desc = str(mov.get("descricao") or mov.get("categoria") or "Saída")
+            p.two_columns(desc[: empresa.colunas - 11], "-" + formatar_valor(float(mov.get("valor", 0) or 0)))
+        p.two_columns("TOTAL SAIDAS:", "-" + formatar_valor(float(fechamento.get("total_saidas_manuais", 0) or 0)))
+
+    # Reconciliação do dinheiro em espécie
+    p.feed(1)
+    p.double_separator()
+    p.bold(True)
+    p.line("CONFERENCIA EM DINHEIRO")
+    p.bold(False)
+    p.two_columns("Saldo inicial:", formatar_valor(float(fechamento.get("saldo_inicial", 0) or 0)))
+    vendas_dinheiro = next(
+        (i for i in fechamento.get("por_forma_pagamento", []) if i.get("forma_pagamento") == "dinheiro"),
+        {"valor_total": 0},
+    )
+    p.two_columns("(+) Vendas em dinheiro:", formatar_valor(float(vendas_dinheiro.get("valor_total", 0) or 0)))
+    p.two_columns("(+) Entradas manuais:", formatar_valor(float(fechamento.get("total_entradas_manuais", 0) or 0)))
+    p.two_columns("(-) Saidas:", formatar_valor(float(fechamento.get("total_saidas_manuais", 0) or 0)))
+    p.double_separator()
+    p.bold_double_height()
+    p.two_columns("SALDO EM DINHEIRO:", formatar_valor(float(fechamento.get("saldo_dinheiro_apurado", 0) or 0)))
+    p.bold(False)
+    p.normal()
+    p.double_separator()
+
+    # Rodapé
+    p.feed(1)
+    p.align_center()
+    p.line("Conferir o dinheiro na gaveta com o valor acima.")
+    p.feed(2)
+    p.align_left()
+    p.cut(partial=True)
+
+    return p.get_bytes()
