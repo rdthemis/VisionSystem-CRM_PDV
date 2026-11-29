@@ -617,15 +617,21 @@ class Relatorios
     public function relatorioFechamentoCaixa($dataInicio, $dataFim)
     {
         try {
+            // 🔧 FIX: pedidos.forma_pagamento é preenchido só na criação do
+            // pedido e nunca atualizado pelo fluxo real de pagamento (ver
+            // Pedido::registrarPagamento() / pedido_pagamentos) — a fonte
+            // correta da forma de pagamento (e a única que lida certo com
+            // pagamento dividido em mais de uma forma) é pedido_pagamentos.
             $sql = "
                 SELECT
-                    COALESCE(forma_pagamento, 'nao_informado') AS forma_pagamento,
+                    pp.forma_pagamento AS forma_pagamento,
                     COUNT(*) AS quantidade,
-                    SUM(total) AS valor_total
-                FROM pedidos
-                WHERE status = 'finalizado'
-                AND DATE(created_at) BETWEEN ? AND ?
-                GROUP BY forma_pagamento
+                    SUM(pp.valor) AS valor_total
+                FROM pedido_pagamentos pp
+                INNER JOIN pedidos p ON p.id = pp.pedido_id
+                WHERE p.status <> 'cancelado'
+                AND DATE(pp.created_at) BETWEEN ? AND ?
+                GROUP BY pp.forma_pagamento
             ";
 
             $stmt = $this->db->prepare($sql);

@@ -455,15 +455,27 @@ class Caixa
             $inicio = $caixa['data_abertura'];
             $fim = $caixa['data_fechamento'] ?? date('Y-m-d H:i:s');
 
-            // Vendas finalizadas dentro da janela desta sessão, por forma de pagamento
+            // Vendas dentro da janela desta sessão, por forma de pagamento.
+            // 🔧 FIX: antes isso lia pedidos.forma_pagamento, que só é
+            // preenchido na criação do pedido e NUNCA é atualizado pelo fluxo
+            // real de pagamento (Pedido::registrarPagamento() só grava a forma
+            // em pedido_pagamentos; quem atualiza pedidos.status/valor_pago é o
+            // trigger tr_pedido_pagamentos_after_insert, que não mexe em
+            // forma_pagamento) — por isso a comanda de fechamento saía sem a
+            // forma de pagamento. Além disso, um pedido pago em mais de uma
+            // forma (parte dinheiro + parte PIX) tem UMA linha em pedidos mas
+            // VÁRIAS em pedido_pagamentos, então somar por pedidos.total
+            // também contava errado nesse caso. A fonte correta é
+            // pedido_pagamentos, somando pp.valor (não p.total) por forma.
             $sqlVendas = "SELECT
-                            COALESCE(forma_pagamento, 'nao_informado') AS forma_pagamento,
+                            pp.forma_pagamento AS forma_pagamento,
                             COUNT(*) AS quantidade,
-                            SUM(total) AS valor_total
-                          FROM pedidos
-                          WHERE status = 'finalizado'
-                            AND created_at BETWEEN ? AND ?
-                          GROUP BY forma_pagamento";
+                            SUM(pp.valor) AS valor_total
+                          FROM pedido_pagamentos pp
+                          INNER JOIN pedidos p ON p.id = pp.pedido_id
+                          WHERE pp.created_at BETWEEN ? AND ?
+                            AND p.status <> 'cancelado'
+                          GROUP BY pp.forma_pagamento";
             $stmt = $this->conn->prepare($sqlVendas);
             $stmt->execute([$inicio, $fim]);
             $linhas = $stmt->fetchAll(PDO::FETCH_ASSOC);
