@@ -1226,13 +1226,32 @@ class PedidoController
                     $precoUnitario = floatval($itemData['preco_unitario']);
                     $adicionais = $itemData['adicionais'] ?? [];
                     $observacoes = $itemData['observacoes'] ?? '';
+                    $itemId = isset($itemData['id']) ? intval($itemData['id']) : null;
 
-                    // 🔍 Buscar item no pedido origem
-                    $sqlBuscarItem = 'SELECT * FROM pedido_itens 
-                                    WHERE pedido_id = ? AND produto_id = ? 
-                                    LIMIT 1';
-                    $stmtBuscar = $this->database->getConnection()->prepare($sqlBuscarItem);
-                    $stmtBuscar->execute([$pedidoOrigemId, $produtoId]);
+                    // 🔍 Buscar item no pedido origem.
+                    // 🔧 FIX: agora que itens do mesmo produto na comanda ficam
+                    // em linhas independentes (ex: vários pesos de sorvete da
+                    // mesma família), não dá mais pra identificar qual linha
+                    // transferir só por produto_id — "LIMIT 1" pegava sempre a
+                    // primeira linha daquele produto, podendo transferir o
+                    // item/adicionais errado quando há mais de um igual. O
+                    // frontend agora manda o id real da linha (pedido_itens.id,
+                    // ver Pedido::buscarItensPedido()); sem ele (item recém-
+                    // adicionado nesta sessão, ainda não salvo), caímos no
+                    // comportamento antigo por produto_id como fallback.
+                    if ($itemId) {
+                        $sqlBuscarItem = 'SELECT * FROM pedido_itens
+                                        WHERE id = ? AND pedido_id = ?
+                                        LIMIT 1';
+                        $stmtBuscar = $this->database->getConnection()->prepare($sqlBuscarItem);
+                        $stmtBuscar->execute([$itemId, $pedidoOrigemId]);
+                    } else {
+                        $sqlBuscarItem = 'SELECT * FROM pedido_itens
+                                        WHERE pedido_id = ? AND produto_id = ?
+                                        LIMIT 1';
+                        $stmtBuscar = $this->database->getConnection()->prepare($sqlBuscarItem);
+                        $stmtBuscar->execute([$pedidoOrigemId, $produtoId]);
+                    }
                     $itemOrigem = $stmtBuscar->fetch(PDO::FETCH_ASSOC);
 
                     if (!$itemOrigem) {

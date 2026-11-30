@@ -52,44 +52,30 @@ const useCarrinho = () => {
     // ========================================
 
     /**
-     * Adiciona um novo item ao carrinho
-     * Se item já existe com mesmos adicionais, incrementa quantidade
-     * 
+     * Adiciona um novo item ao carrinho.
+     *
+     * 🔧 FIX: antes, adicionar o mesmo produto (com os mesmos adicionais e
+     * observações) de novo somava a quantidade em cima do item já existente
+     * em vez de criar uma linha nova. Isso quebrava o caso de uma família
+     * pedindo vários pesos de sorvete separados: tudo virava um único item
+     * somado na comanda e, na hora de acertar, não dava mais pra saber
+     * quanto cada pessoa devia pagar. Agora cada chamada de adicionarItem
+     * sempre cria uma linha independente, mesmo que o produto já esteja
+     * no carrinho — cada peso fica separado e pode ser pago/editado/
+     * removido individualmente.
+     *
      * @param {Object} item - Item a ser adicionado
      */
     const adicionarItem = (item) => {
         Logger.info('Adicionando item ao carrinho', {info: item });
 
-        // Verificar se item já existe (mesmo produto e adicionais)
-        const itemExistente = carrinho.find(itemCarrinho =>
-            itemCarrinho.produto_id === item.produto_id &&
-            JSON.stringify(itemCarrinho.adicionais) === JSON.stringify(item.adicionais) &&
-            itemCarrinho.observacoes === item.observacoes
-        );
+        const novoItem = {
+            ...item,
+            _id: `item-${Date.now()}-${Math.random().toString(36).substr(2, 9)}` // ID único
+        };
 
-        if (itemExistente) {
-            // Incrementa quantidade do item existente
-            setCarrinho(prev => prev.map(itemCarrinho =>
-                itemCarrinho === itemExistente
-                    ? {
-                        ...itemCarrinho,
-                        quantidade: itemCarrinho.quantidade + item.quantidade,
-                        subtotal: (itemCarrinho.quantidade + item.quantidade) * itemCarrinho.preco_unitario
-                    }
-                    : itemCarrinho
-            ));
-
-        Logger.info('Quantidade do item existente incrementada', { info: itemExistente });
-        } else {
-            // 🔧 ADICIONA NOVO ITEM COM ID ÚNICO
-            const novoItem = {
-                ...item,
-                _id: `item-${Date.now()}-${Math.random().toString(36).substr(2, 9)}` // ID único
-            };
-
-            setCarrinho(prev => [...prev, novoItem]);
-            Logger.info('Novo item adicionado ao carrinho', { info: novoItem });
-        }
+        setCarrinho(prev => [...prev, novoItem]);
+        Logger.info('Novo item (independente) adicionado ao carrinho', { info: novoItem });
     };
 
     /**
@@ -326,6 +312,13 @@ const useCarrinho = () => {
 
             const itemFormatado = {
                 _id: item._id || `loaded-${Date.now()}-${index}`,
+                // 🔧 FIX: preserva o id real da linha em pedido_itens (vem de
+                // Pedido::buscarItensPedido() como `pi.id`). Com itens
+                // independentes agora podendo repetir o mesmo produto_id,
+                // isso é o que permite ao ModalTransferencia (e qualquer outra
+                // ação por item) identificar exatamente qual linha mexer, em
+                // vez de reconhecer o produto errado entre vários iguais.
+                id: item.id ?? null,
                 produto_id: item.produto_id,
                 origem_pedido: item.origem_pedido || 'PDV',
                 produto_nome: item.produto_nome || item.nome,
