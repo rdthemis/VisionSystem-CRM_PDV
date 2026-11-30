@@ -562,6 +562,27 @@ try {
         exit;
     }
 
+    // GET /impressao/prazo/pendentes
+    if ($method === 'GET' && $uri === '/impressao/prazo/pendentes') {
+        verificarAgenteImpressao();
+        (new ImpressaoController())->pendentesPrazo();
+        exit;
+    }
+
+    // POST /impressao/prazo/{id}/concluir
+    if ($method === 'POST' && preg_match('/^\/impressao\/prazo\/(\d+)\/concluir$/', $uri, $matches)) {
+        verificarAgenteImpressao();
+        (new ImpressaoController())->concluirPrazo((int)$matches[1]);
+        exit;
+    }
+
+    // POST /impressao/prazo/{id}/erro
+    if ($method === 'POST' && preg_match('/^\/impressao\/prazo\/(\d+)\/erro$/', $uri, $matches)) {
+        verificarAgenteImpressao();
+        (new ImpressaoController())->erroPrazo((int)$matches[1]);
+        exit;
+    }
+
     // ==========================================
     // ROTAS DE CATEGORIAS
     // ==========================================

@@ -457,3 +457,119 @@ def montar_fechamento(fechamento: dict, empresa: EmpresaConfig) -> bytes:
     p.cut(partial=True)
 
     return p.get_bytes()
+
+
+def montar_prazo(prazo: dict, empresa: EmpresaConfig) -> bytes:
+    """
+    Monta a comanda de VENDA A PRAZO: dados do cliente, itens da compra,
+    total, e a separação entre o que já foi pago agora e o que ficou a
+    prazo (fiado) — com espaço pro cliente assinar confirmando a dívida.
+
+    `prazo` é o dicionário retornado por
+    backend/models/Pedido.php::obterResumoPrazo() (ver
+    ImpressaoController::pendentesPrazo()).
+    """
+    p = ComandaPrinterBuffer(columns=empresa.colunas)
+    p.initialize()
+
+    # Cabeçalho
+    p.align_center()
+    p.bold(True)
+    p.line(empresa.nome)
+    p.bold(False)
+    p.normal()
+    if empresa.endereco:
+        p.line(empresa.endereco)
+    if empresa.telefone:
+        p.line(f"Fone: {empresa.telefone}")
+    p.double_separator()
+
+    p.bold(True)
+    p.line("VENDA A PRAZO")
+    numero = prazo.get("numero_pedido") or prazo.get("pedido_id") or "---"
+    p.line(f"Pedido #{numero}")
+    p.bold(False)
+    p.normal()
+
+    data_hora = prazo.get("data_hora") or datetime.now().strftime("%d/%m/%Y %H:%M:%S")
+    p.line(f"Data/Hora: {data_hora}")
+    p.align_left()
+
+    # Cliente
+    p.separator()
+    p.bold(True)
+    p.line(f"Cliente: {prazo.get('cliente_nome') or '---'}")
+    p.bold(False)
+    if prazo.get("cliente_cpf_cnpj"):
+        p.line(f"CPF/CNPJ: {prazo['cliente_cpf_cnpj']}")
+    if prazo.get("cliente_telefone"):
+        p.line(f"Fone: {prazo['cliente_telefone']}")
+    if prazo.get("cliente_endereco"):
+        linhas_end = textwrap.wrap(f"Endereco: {prazo['cliente_endereco']}", width=empresa.colunas)
+        for l in linhas_end:
+            p.line(l)
+
+    # Itens
+    p.separator()
+    largura_qtd = 6
+    largura_desc = max(10, empresa.colunas - largura_qtd)
+
+    p.bold(True)
+    p.line(f"{'QTDE':<{largura_qtd}}DESCRICAO")
+    p.bold(False)
+    p.separator()
+
+    itens = prazo.get("itens") or []
+    for item in itens:
+        qtd = item.get("qtd", 1)
+        descricao = str(item.get("descricao", "Item")).upper()
+        qtd_str = formatar_quantidade(qtd)
+
+        linhas_desc = textwrap.wrap(descricao, width=largura_desc) or [""]
+        p.line(f"{qtd_str:<{largura_qtd}}{linhas_desc[0]}")
+        for linha_extra in linhas_desc[1:]:
+            p.line(f"{'':<{largura_qtd}}{linha_extra}")
+
+        p.two_columns(
+            f"  {formatar_quantidade(qtd)} x {formatar_valor(float(item.get('valor_unit', 0) or 0))}",
+            formatar_valor(float(item.get("subtotal", 0) or 0)),
+        )
+
+    # Totais
+    p.separator()
+    p.bold(True)
+    p.two_columns("TOTAL DA COMPRA:", formatar_valor(float(prazo.get("total", 0) or 0)))
+    p.bold(False)
+
+    valor_pago = float(prazo.get("valor_pago", 0) or 0)
+    valor_prazo = float(prazo.get("valor_prazo", 0) or 0)
+
+    if valor_pago > 0:
+        p.two_columns("(-) Pago no ato:", formatar_valor(valor_pago))
+
+    p.bold_double_height()
+    p.two_columns("VALOR A PRAZO:", formatar_valor(valor_prazo))
+    p.bold(False)
+    p.normal()
+
+    if prazo.get("data_vencimento"):
+        try:
+            venc = datetime.strptime(str(prazo["data_vencimento"])[:10], "%Y-%m-%d").strftime("%d/%m/%Y")
+        except ValueError:
+            venc = str(prazo["data_vencimento"])
+        p.line(f"Vencimento: {venc}")
+
+    # Assinatura
+    p.double_separator()
+    p.feed(3)
+    p.align_center()
+    p.line("_________________________________")
+    p.line("Assinatura do Cliente")
+    p.feed(1)
+    p.line("Confirmo a compra acima e o valor")
+    p.line("registrado como a prazo (fiado).")
+    p.feed(2)
+    p.align_left()
+    p.cut(partial=True)
+
+    return p.get_bytes()

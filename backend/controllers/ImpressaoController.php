@@ -21,6 +21,10 @@ require_once __DIR__ . '/../config/Database.php';
  *   POST /impressao/fechamento/{id}/concluir  -> marca fechamento como impresso
  *   POST /impressao/fechamento/{id}/erro      -> registra falha e devolve para a fila
  *
+ *   GET  /impressao/prazo/pendentes      -> comandas de venda a prazo aguardando impressão (assinatura do cliente)
+ *   POST /impressao/prazo/{id}/concluir  -> marca comanda de prazo como impressa
+ *   POST /impressao/prazo/{id}/erro      -> registra falha e devolve para a fila
+ *
  * Autenticação: header "X-Agent-Token" comparado contra a env
  * PRINT_AGENT_TOKEN (ver AuthMiddleware::verificarAgenteImpressao()).
  * Não é o mesmo JWT dos usuários — é um segredo único, fixo, só para
@@ -328,6 +332,151 @@ class ImpressaoController
             ]);
         } catch (Throwable $e) {
             error_log("❌ Erro ao registrar falha de impressão do fechamento {$id}: " . $e->getMessage());
+            http_response_code(500);
+            echo json_encode(['success' => false, 'message' => 'Erro ao registrar falha de impressão']);
+        }
+    }
+
+    /**
+     * GET /impressao/prazo/pendentes
+     * Mesmo esquema de lock otimista das outras filas.
+     */
+    public function pendentesPrazo(): void
+    {
+        header('Content-Type: application/json; charset=utf-8');
+
+        try {
+            $this->db->prepare(
+                "UPDATE prazo_impressao
+                    SET status = 'pendente'
+                  WHERE status = 'processando'
+                    AND atualizado_em < (NOW() - INTERVAL " . self::TIMEOUT_PROCESSANDO_MINUTOS . " MINUTE)"
+            )->execute();
+
+            $this->db->beginTransaction();
+
+            $stmt = $this->db->prepare(
+                "SELECT id FROM prazo_impressao
+                  WHERE status = 'pendente'
+                  ORDER BY id ASC
+                  LIMIT 20
+                    FOR UPDATE"
+            );
+            $stmt->execute();
+            $ids = array_column($stmt->fetchAll(PDO::FETCH_ASSOC), 'id');
+
+            if (empty($ids)) {
+                $this->db->commit();
+                echo json_encode(['success' => true, 'prazos' => []]);
+                return;
+            }
+
+            $placeholders = implode(',', array_fill(0, count($ids), '?'));
+            $this->db->prepare(
+                "UPDATE prazo_impressao
+                    SET status = 'processando', atualizado_em = NOW()
+                  WHERE id IN ({$placeholders})"
+            )->execute($ids);
+
+            $this->db->commit();
+
+            $stmtDados = $this->db->prepare(
+                'SELECT id, pedido_id, dados FROM prazo_impressao WHERE id IN (' . $placeholders . ') ORDER BY id ASC'
+            );
+            $stmtDados->execute($ids);
+            $linhas = $stmtDados->fetchAll(PDO::FETCH_ASSOC);
+
+            $prazos = array_map(function ($linha) {
+                $dados = json_decode($linha['dados'], true) ?: [];
+                $dados['fila_id'] = (int) $linha['id'];
+                $dados['pedido_id'] = (int) $linha['pedido_id'];
+
+                return $dados;
+            }, $linhas);
+
+            echo json_encode(['success' => true, 'prazos' => $prazos], JSON_UNESCAPED_UNICODE);
+        } catch (Throwable $e) {
+            if ($this->db->inTransaction()) {
+                $this->db->rollBack();
+            }
+            error_log('❌ Erro ao buscar fila de venda a prazo: ' . $e->getMessage());
+            http_response_code(500);
+            echo json_encode(['success' => false, 'message' => 'Erro ao buscar fila de venda a prazo']);
+        }
+    }
+
+    /**
+     * POST /impressao/prazo/{id}/concluir
+     */
+    public function concluirPrazo(int $id): void
+    {
+        header('Content-Type: application/json; charset=utf-8');
+
+        try {
+            $stmt = $this->db->prepare(
+                "UPDATE prazo_impressao
+                    SET status = 'impressa', impresso_em = NOW(), atualizado_em = NOW(), erro_mensagem = NULL
+                  WHERE id = :id"
+            );
+            $stmt->execute([':id' => $id]);
+
+            echo json_encode(['success' => true]);
+        } catch (Throwable $e) {
+            error_log("❌ Erro ao confirmar impressão da venda a prazo {$id}: " . $e->getMessage());
+            http_response_code(500);
+            echo json_encode(['success' => false, 'message' => 'Erro ao confirmar impressão']);
+        }
+    }
+
+    /**
+     * POST /impressao/prazo/{id}/erro
+     * Body opcional: { "mensagem": "texto do erro" }
+     */
+    public function erroPrazo(int $id): void
+    {
+        header('Content-Type: application/json; charset=utf-8');
+
+        $payload = json_decode(file_get_contents('php://input'), true) ?: [];
+        $mensagem = (string)($payload['mensagem'] ?? 'Erro não informado pelo agente');
+
+        try {
+            $stmt = $this->db->prepare(
+                'SELECT tentativas FROM prazo_impressao WHERE id = :id'
+            );
+            $stmt->execute([':id' => $id]);
+            $row = $stmt->fetch(PDO::FETCH_ASSOC);
+
+            if ($row === false) {
+                http_response_code(404);
+                echo json_encode(['success' => false, 'message' => 'Comanda de venda a prazo não encontrada']);
+                return;
+            }
+
+            $tentativas = (int)$row['tentativas'] + 1;
+            $novoStatus = $tentativas >= self::MAX_TENTATIVAS ? 'erro' : 'pendente';
+
+            $stmt = $this->db->prepare(
+                "UPDATE prazo_impressao
+                    SET status = :status,
+                        tentativas = :tentativas,
+                        erro_mensagem = :mensagem,
+                        atualizado_em = NOW()
+                  WHERE id = :id"
+            );
+            $stmt->execute([
+                ':status'     => $novoStatus,
+                ':tentativas' => $tentativas,
+                ':mensagem'   => mb_substr($mensagem, 0, 255),
+                ':id'         => $id,
+            ]);
+
+            echo json_encode([
+                'success'            => true,
+                'vai_tentar_de_novo' => $novoStatus === 'pendente',
+                'tentativas'         => $tentativas,
+            ]);
+        } catch (Throwable $e) {
+            error_log("❌ Erro ao registrar falha de impressão da venda a prazo {$id}: " . $e->getMessage());
             http_response_code(500);
             echo json_encode(['success' => false, 'message' => 'Erro ao registrar falha de impressão']);
         }

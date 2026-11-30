@@ -32,7 +32,7 @@ from pathlib import Path
 
 import requests
 
-from comanda import EmpresaConfig, montar_comanda, montar_fechamento
+from comanda import EmpresaConfig, montar_comanda, montar_fechamento, montar_prazo
 
 PASTA_AGENTE = Path(__file__).resolve().parent
 
@@ -124,6 +124,26 @@ class ClienteApi:
         )
         resp.raise_for_status()
 
+    def buscar_pendentes_prazo(self) -> list[dict]:
+        resp = self.sessao.get(f"{self.base_url}/impressao/prazo/pendentes", timeout=15)
+        resp.raise_for_status()
+        dados = resp.json()
+        if not dados.get("success"):
+            raise RuntimeError(dados.get("message", "resposta sem success=true"))
+        return dados.get("prazos", [])
+
+    def confirmar_prazo(self, fila_id: int) -> None:
+        resp = self.sessao.post(f"{self.base_url}/impressao/prazo/{fila_id}/concluir", timeout=15)
+        resp.raise_for_status()
+
+    def reportar_erro_prazo(self, fila_id: int, mensagem: str) -> None:
+        resp = self.sessao.post(
+            f"{self.base_url}/impressao/prazo/{fila_id}/erro",
+            json={"mensagem": mensagem[:255]},
+            timeout=15,
+        )
+        resp.raise_for_status()
+
 
 def processar_um_ciclo(api: ClienteApi, empresa: EmpresaConfig, printer_name: str) -> int:
     """Busca os pendentes, imprime cada um, confirma/reporta erro. Retorna quantos pedidos processou."""
@@ -200,6 +220,43 @@ def _tentar_reportar_erro_fechamento(api: ClienteApi, fila_id: int, mensagem: st
         )
 
 
+def processar_prazos(api: ClienteApi, empresa: EmpresaConfig, printer_name: str) -> int:
+    """Busca comandas de venda a prazo pendentes, imprime e confirma. Mesmo padrão de processar_um_ciclo."""
+    from printer_windows import ImpressoraWindowsError, imprimir_raw
+
+    prazos = api.buscar_pendentes_prazo()
+    if not prazos:
+        return 0
+
+    log.info("Encontrei %d comanda(s) de venda a prazo pendente(s).", len(prazos))
+
+    for prazo in prazos:
+        fila_id = prazo["fila_id"]
+        pedido_id = prazo.get("pedido_id", fila_id)
+        try:
+            dados = montar_prazo(prazo, empresa)
+            imprimir_raw(printer_name, dados, job_name=f"Venda a Prazo {pedido_id}")
+            api.confirmar_prazo(fila_id)
+            log.info("Comanda de venda a prazo do pedido %s (fila_id=%s) impressa e confirmada.", pedido_id, fila_id)
+        except ImpressoraWindowsError as e:
+            log.error("Falha ao imprimir venda a prazo do pedido %s (fila_id=%s): %s", pedido_id, fila_id, e)
+            _tentar_reportar_erro_prazo(api, fila_id, str(e))
+        except Exception as e:
+            log.exception("Erro inesperado processando venda a prazo do pedido %s (fila_id=%s)", pedido_id, fila_id)
+            _tentar_reportar_erro_prazo(api, fila_id, str(e))
+
+    return len(prazos)
+
+
+def _tentar_reportar_erro_prazo(api: ClienteApi, fila_id: int, mensagem: str) -> None:
+    try:
+        api.reportar_erro_prazo(fila_id, mensagem)
+    except Exception:
+        log.exception(
+            "Além de falhar a impressão da venda a prazo (fila_id=%s), falhei ao reportar o erro pro backend", fila_id
+        )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--uma-vez", action="store_true", help="processa a fila uma vez e sai (teste)")
@@ -245,6 +302,7 @@ def main() -> None:
     if args.uma_vez:
         processar_um_ciclo(api, empresa, printer_name)
         processar_fechamentos(api, empresa, printer_name)
+        processar_prazos(api, empresa, printer_name)
         return
 
     while not _parar:
@@ -261,6 +319,13 @@ def main() -> None:
             log.warning("Falha ao buscar fechamentos de caixa (tentarei de novo no próximo ciclo): %s", e)
         except Exception:
             log.exception("Erro inesperado processando fechamentos de caixa (continuando)")
+
+        try:
+            processar_prazos(api, empresa, printer_name)
+        except requests.RequestException as e:
+            log.warning("Falha ao buscar vendas a prazo (tentarei de novo no próximo ciclo): %s", e)
+        except Exception:
+            log.exception("Erro inesperado processando vendas a prazo (continuando)")
 
         for _ in range(intervalo):
             if _parar:

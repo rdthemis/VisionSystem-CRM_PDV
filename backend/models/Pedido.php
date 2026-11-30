@@ -664,6 +664,26 @@ class Pedido
 
             $this->conn->commit();
 
+            // 🖨️ Comanda de venda a prazo (assinatura do cliente): toda vez
+            // que uma parcela é registrada como 'prazo', o cliente passou a
+            // dever esse valor — imprime pra ele assinar e levar o controle,
+            // igual pediu o dono da loja. Roda DEPOIS do commit, igual já
+            // fazemos em Caixa::fecharCaixa() — se isso falhar não deve
+            // desfazer o pagamento que já foi registrado com sucesso.
+            if ($formaPagamento === 'prazo') {
+                try {
+                    $resumo = $this->obterResumoPrazo($pedido_id, $contaReceberId);
+                    if ($resumo) {
+                        $this->enfileirarImpressaoPrazo($pedido_id, $contaReceberId, $resumo);
+                    }
+                } catch (Exception $e) {
+                    Logger::error('Falha ao montar/enfileirar comanda de venda a prazo', [
+                        'pedido_id' => $pedido_id,
+                        'erro' => $e->getMessage(),
+                    ]);
+                }
+            }
+
             return [
                 'pagamento_id' => $pagamentoId,
                 'valor_pago' => $valor,
@@ -679,6 +699,117 @@ class Pedido
             ]);
 
             throw $e;
+        }
+    }
+
+    /**
+     * Monta o resumo de uma venda a prazo para a comanda que o cliente
+     * assina: dados do cliente, itens da compra com subtotais, total e a
+     * separação entre o que já foi pago agora (dinheiro/pix/cartão, se
+     * houve) e o que ficou a prazo (vira conta a receber).
+     */
+    private function obterResumoPrazo($pedido_id, $contaReceberId)
+    {
+        $stmt = $this->conn->prepare(
+            'SELECT p.id, p.numero_pedido, p.cliente_id, p.cliente_nome, p.total, p.taxa_entrega
+               FROM ' . $this->table_pedidos . ' p
+              WHERE p.id = :id'
+        );
+        $stmt->bindParam(':id', $pedido_id, PDO::PARAM_INT);
+        $stmt->execute();
+        $pedido = $stmt->fetch();
+
+        if (!$pedido) {
+            return null;
+        }
+
+        // Dados de contato/endereço do cliente (opcionais — nem todo
+        // cadastro tem tudo preenchido). Assumi mostrar telefone/celular e
+        // endereço quando existirem, já que ajuda na cobrança depois.
+        $cliente = null;
+        if (!empty($pedido['cliente_id'])) {
+            $stmt = $this->conn->prepare(
+                'SELECT telefone, celular, cpf_cnpj, endereco, numero, bairro, cidade, uf
+                   FROM clientes WHERE id = :id'
+            );
+            $stmt->bindParam(':id', $pedido['cliente_id'], PDO::PARAM_INT);
+            $stmt->execute();
+            $cliente = $stmt->fetch() ?: null;
+        }
+
+        $endereco = null;
+        if ($cliente) {
+            $partes = array_filter([
+                trim(($cliente['endereco'] ?? '') . (!empty($cliente['numero']) ? ', ' . $cliente['numero'] : '')),
+                $cliente['bairro'] ?? null,
+                trim(($cliente['cidade'] ?? '') . (!empty($cliente['uf']) ? '/' . $cliente['uf'] : '')),
+            ]);
+            $endereco = empty($partes) ? null : implode(' - ', $partes);
+        }
+
+        $itens = array_map(function ($item) {
+            return [
+                'descricao' => $item['produto_nome'],
+                'qtd'       => (float)$item['quantidade'],
+                'valor_unit'=> (float)$item['preco_unitario'],
+                'subtotal'  => (float)$item['subtotal'],
+            ];
+        }, $this->buscarItensPedido($pedido_id));
+
+        // Separa o que já entrou (qualquer forma != prazo) do que ficou a
+        // prazo — soma TODAS as linhas de pedido_pagamentos do pedido, não
+        // só a desta chamada, pra comanda refletir o estado real da conta
+        // mesmo se o pagamento foi dividido em mais de uma forma.
+        $stmt = $this->conn->prepare(
+            "SELECT
+                COALESCE(SUM(CASE WHEN forma_pagamento <> 'prazo' THEN valor ELSE 0 END), 0) AS valor_pago,
+                COALESCE(SUM(CASE WHEN forma_pagamento = 'prazo' THEN valor ELSE 0 END), 0) AS valor_prazo
+             FROM pedido_pagamentos
+             WHERE pedido_id = :id"
+        );
+        $stmt->bindParam(':id', $pedido_id, PDO::PARAM_INT);
+        $stmt->execute();
+        $totais = $stmt->fetch();
+
+        // Data de vencimento da conta a receber (hoje criada com 30 dias
+        // corridos — ver registrarPagamento() acima).
+        $vencimento = null;
+        if ($contaReceberId) {
+            $stmt = $this->conn->prepare('SELECT data_vencimento FROM contas_receber WHERE id = :id');
+            $stmt->bindParam(':id', $contaReceberId, PDO::PARAM_INT);
+            $stmt->execute();
+            $conta = $stmt->fetch();
+            $vencimento = $conta['data_vencimento'] ?? null;
+        }
+
+        return [
+            'pedido_id'        => (int)$pedido['id'],
+            'numero_pedido'    => $pedido['numero_pedido'],
+            'cliente_nome'     => $pedido['cliente_nome'],
+            'cliente_telefone' => $cliente ? ($cliente['celular'] ?: $cliente['telefone']) : null,
+            'cliente_cpf_cnpj' => $cliente['cpf_cnpj'] ?? null,
+            'cliente_endereco' => $endereco,
+            'itens'            => $itens,
+            'total'            => (float)$pedido['total'] + (float)$pedido['taxa_entrega'],
+            'valor_pago'       => (float)$totais['valor_pago'],
+            'valor_prazo'      => (float)$totais['valor_prazo'],
+            'data_vencimento'  => $vencimento,
+            'data_hora'        => date('d/m/Y H:i:s'),
+        ];
+    }
+
+    private function enfileirarImpressaoPrazo($pedido_id, $contaReceberId, array $resumo)
+    {
+        try {
+            $stmt = $this->conn->prepare(
+                'INSERT INTO prazo_impressao (pedido_id, conta_receber_id, dados) VALUES (?, ?, ?)'
+            );
+            $stmt->execute([$pedido_id, $contaReceberId, json_encode($resumo, JSON_UNESCAPED_UNICODE)]);
+        } catch (Exception $e) {
+            Logger::error('Erro ao enfileirar impressão de venda a prazo', [
+                'pedido_id' => $pedido_id,
+                'erro' => $e->getMessage(),
+            ]);
         }
     }
 }
