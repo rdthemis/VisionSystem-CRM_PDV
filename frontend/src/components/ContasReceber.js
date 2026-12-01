@@ -1,12 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { contasReceberService } from '../services/contasReceberService';
 import { clientesService } from '../services/clientesService';
 import { recibosService } from '../services/recibosService'; // NOVO: Import do serviço de recibos
+import { debounce } from 'lodash';
 import Logger from '../utils/Logger';
 
 const ContasReceber = () => {
     const [contas, setContas] = useState([]);
-    const [clientes, setClientes] = useState([]);
     const [loading, setLoading] = useState(false);
     const [erro, setErro] = useState('');
     const [sucesso, setSucesso] = useState('');
@@ -18,6 +18,26 @@ const ContasReceber = () => {
     const [reciboGerado, setReciboGerado] = useState(null); // NOVO: Dados do recibo gerado
     const [resumoFinanceiro, setResumoFinanceiro] = useState(null);
 
+    // 🔎 Busca de cliente para o FILTRO (autocomplete) — isso é o que o
+    // usuário pediu: digitar o nome, escolher o cliente na lista e só então
+    // clicar em "Filtrar". Fica separado da lista de clientes do formulário
+    // de Nova/Editar Conta (clientesForm, mais abaixo) porque são dois usos
+    // diferentes e não dá pra misturar no mesmo estado.
+    const [termoBusca, setTermoBusca] = useState('');
+    const [sugestoesClientes, setSugestoesClientes] = useState([]);
+    const [buscandoClientes, setBuscandoClientes] = useState(false);
+    const [mostrarSugestoes, setMostrarSugestoes] = useState(false);
+    const [clienteSelecionado, setClienteSelecionado] = useState(null);
+
+    // Clientes para o <select> do modal de Nova/Editar Conta — carregado sob
+    // demanda (só quando o modal abre), não no carregamento da página.
+    const [clientesForm, setClientesForm] = useState([]);
+    const clientesFormCarregadosRef = useRef(false);
+
+    // Só passa a mostrar a lista/estado vazio depois do primeiro clique em
+    // "Filtrar" — antes disso a tela não carrega contas nenhuma.
+    const [buscou, setBuscou] = useState(false);
+
     const [paginacao, setPaginacao] = useState({
         total: 0,
         por_pagina: 10,
@@ -25,8 +45,7 @@ const ContasReceber = () => {
         total_paginas: 1
     });
 
-    // Filtros
-    const [filtros, setFiltros] = useState({
+    const filtrosIniciais = {
         cliente_id: '',
         status: '',
         data_vencimento_inicio: '',
@@ -34,7 +53,10 @@ const ContasReceber = () => {
         descricao: '',
         ordenacao: 'data_vencimento',
         direcao: 'ASC'
-    });
+    };
+
+    // Filtros
+    const [filtros, setFiltros] = useState({ ...filtrosIniciais });
 
     // Dados do formulário de conta
     const [formData, setFormData] = useState({
@@ -79,10 +101,13 @@ const ContasReceber = () => {
         'Transferência Bancária', 'Boleto', 'Cheque', 'Outros'
     ];
 
-    // Carregar dados iniciais
+    // Carregar dados iniciais — 🔧 FIX: antes isso chamava carregarContas()
+    // (carregava TODAS as contas sem filtro nenhum, sempre que a tela
+    // abria) e carregarClientes() sem argumento (quebrava, porque a função
+    // esperava um texto de busca). Agora só carrega o resumo financeiro; a
+    // lista de contas só é buscada depois que o usuário escolhe os filtros
+    // e clica em "Filtrar".
     useEffect(() => {
-        carregarContas();
-        carregarClientes();
         carregarResumo();
     }, []);
 
@@ -116,7 +141,7 @@ const ContasReceber = () => {
         window.open(url, '_blank', 'width=900,height=700,scrollbars=yes,resizable=yes');
     };
 
-    // Carregar contas
+    // Carregar contas (só roda quando o usuário clica em "Filtrar" ou troca de página)
     const carregarContas = async (novaPagina = null) => {
         setLoading(true);
         setErro('');
@@ -140,18 +165,116 @@ const ContasReceber = () => {
             setErro('Erro de conexão ao carregar contas');
         } finally {
             setLoading(false);
+            setBuscou(true);
         }
     };
 
-    // Carregar clientes para select
-    const carregarClientes = async () => {
+    /**
+     * Busca clientes no backend para o autocomplete do filtro.
+     * Só busca com 2+ caracteres — com menos que isso só limpa a lista,
+     * sem bater no backend à toa.
+     */
+    const buscarSugestoesClientes = async (termo) => {
+        if (!termo || termo.trim().length < 2) {
+            setSugestoesClientes([]);
+            setBuscandoClientes(false);
+            return;
+        }
+
         try {
-            const resultado = await clientesService.buscarParaSelect('', 100);
-            if (resultado.success) {
-                setClientes(resultado.data);
+            setBuscandoClientes(true);
+            const resultado = await clientesService.buscarParaSelect(termo);
+
+            // Normalizar resposta
+            if (Array.isArray(resultado)) {
+                setSugestoesClientes(resultado);
+            } else if (resultado?.data && Array.isArray(resultado.data)) {
+                setSugestoesClientes(resultado.data);
+            } else {
+                setSugestoesClientes([]);
             }
         } catch (error) {
-            Logger.error('Erro ao carregar clientes:', {erro: error});
+            Logger.error('Erro ao buscar clientes:', { erro: error });
+            setSugestoesClientes([]);
+        } finally {
+            setBuscandoClientes(false);
+        }
+    };
+
+    /**
+     * Versão com debounce para não fazer muitas requisições enquanto o
+     * usuário digita.
+     */
+    const buscarSugestoesDebounced = useCallback(
+        debounce((termo) => {
+            buscarSugestoesClientes(termo);
+        }, 300),
+        []
+    );
+
+    /**
+     * Handler quando muda o texto de busca do filtro de cliente.
+     */
+    const handleBuscaChange = (valor) => {
+        setTermoBusca(valor);
+        setMostrarSugestoes(true);
+
+        // Se o usuário tinha selecionado um cliente e volta a editar o texto,
+        // a seleção não vale mais — limpa o cliente_id do filtro até ele
+        // escolher outro (ou deixar em branco = sem filtro de cliente).
+        if (clienteSelecionado) {
+            setClienteSelecionado(null);
+            setFiltros(prev => ({ ...prev, cliente_id: '' }));
+        }
+
+        buscarSugestoesDebounced(valor);
+    };
+
+    /**
+     * Handler quando seleciona um cliente na lista de sugestões do filtro.
+     */
+    const handleSelecionarClienteFiltro = (cliente) => {
+        setClienteSelecionado(cliente);
+        setFiltros(prev => ({ ...prev, cliente_id: cliente.id }));
+        setTermoBusca(cliente.nome);
+        setSugestoesClientes([]);
+        setMostrarSugestoes(false);
+    };
+
+    /**
+     * Limpa o cliente selecionado no filtro.
+     */
+    const limparClienteFiltro = () => {
+        setClienteSelecionado(null);
+        setTermoBusca('');
+        setSugestoesClientes([]);
+        setFiltros(prev => ({ ...prev, cliente_id: '' }));
+    };
+
+    /**
+     * Carrega a lista de clientes usada no <select> do modal de Nova/Editar
+     * Conta — sob demanda (só quando o modal abre pela primeira vez), não
+     * no carregamento da página.
+     */
+    const garantirClientesForm = async () => {
+        if (clientesFormCarregadosRef.current) {
+            return;
+        }
+
+        try {
+            const resultado = await clientesService.buscarParaSelect('', 200);
+
+            if (Array.isArray(resultado)) {
+                setClientesForm(resultado);
+            } else if (resultado?.data && Array.isArray(resultado.data)) {
+                setClientesForm(resultado.data);
+            } else {
+                setClientesForm([]);
+            }
+
+            clientesFormCarregadosRef.current = true;
+        } catch (error) {
+            Logger.error('Erro ao carregar clientes do formulário:', { erro: error });
         }
     };
 
@@ -169,27 +292,27 @@ const ContasReceber = () => {
 
     // Aplicar filtros
     const aplicarFiltros = () => {
+        setMostrarSugestoes(false);
         setPaginacao(prev => ({ ...prev, pagina_atual: 1 }));
         carregarContas(1);
     };
 
-    // Limpar filtros
+    // Limpar filtros — 🔧 não busca mais sozinho: só reseta tudo e volta pro
+    // estado "selecione os filtros", igual quando a tela abre.
     const limparFiltros = () => {
-        setFiltros({
-            cliente_id: '',
-            status: '',
-            data_vencimento_inicio: '',
-            data_vencimento_fim: '',
-            descricao: '',
-            ordenacao: 'data_vencimento',
-            direcao: 'ASC'
-        });
+        setFiltros({ ...filtrosIniciais });
+        setTermoBusca('');
+        setClienteSelecionado(null);
+        setSugestoesClientes([]);
+        setMostrarSugestoes(false);
+        setContas([]);
+        setBuscou(false);
         setPaginacao(prev => ({ ...prev, pagina_atual: 1 }));
-        setTimeout(() => carregarContas(1), 100);
     };
 
     // Nova conta
     const novaConta = () => {
+        garantirClientesForm();
         setContaEditando(null);
         setFormData({
             cliente_id: '',
@@ -211,6 +334,7 @@ const ContasReceber = () => {
     const editarConta = async (id) => {
         setLoading(true);
         try {
+            await garantirClientesForm();
             const resultado = await contasReceberService.buscarPorId(id);
             if (resultado.success) {
                 setContaEditando(id);
@@ -245,7 +369,9 @@ const ContasReceber = () => {
             if (resultado.success) {
                 setSucesso(resultado.message);
                 setMostrarModal(false);
-                carregarContas();
+                if (buscou) {
+                    carregarContas();
+                }
                 carregarResumo();
             } else {
                 setErro(resultado.message);
@@ -435,22 +561,64 @@ const ContasReceber = () => {
             <div className="filtros-card">
                 <h3>🔍 Filtros</h3>
                 <div className="filtros-grid">
-                    <div className="campo">
+                    <div className="campo campo-busca-cliente">
                         <label>Cliente:</label>
-                        <select
-                            value={filtros.cliente_id}
-                            onChange={(e) => setFiltros(prev => ({ ...prev, cliente_id: e.target.value }))}
-                        >
-                            <option value="">Todos os clientes</option>
-                            {clientes.map(cliente => (
-                                <option key={cliente.id}
-                                    value={cliente.id}>
-                                    {cliente.nome}
-                                </option>
-                            ))
-                            }
-                        </select >
-                    </div >
+                        <div className="busca-cliente-wrapper">
+                            <input
+                                type="text"
+                                placeholder="Digite o nome do cliente..."
+                                value={termoBusca}
+                                onChange={(e) => handleBuscaChange(e.target.value)}
+                                onFocus={() => setMostrarSugestoes(true)}
+                                className="busca-cliente-input"
+                                autoComplete="off"
+                            />
+                            {(clienteSelecionado || termoBusca) && (
+                                <button
+                                    type="button"
+                                    className="btn-limpar-cliente"
+                                    onClick={limparClienteFiltro}
+                                    title="Limpar cliente"
+                                >
+                                    ✕
+                                </button>
+                            )}
+
+                            {mostrarSugestoes && termoBusca.trim().length > 0 && !clienteSelecionado && (
+                                <div className="sugestoes-clientes">
+                                    {buscandoClientes && (
+                                        <div className="sugestao-item sugestao-info">Buscando...</div>
+                                    )}
+
+                                    {!buscandoClientes && termoBusca.trim().length < 2 && (
+                                        <div className="sugestao-item sugestao-info">Digite pelo menos 2 caracteres</div>
+                                    )}
+
+                                    {!buscandoClientes && termoBusca.trim().length >= 2 && sugestoesClientes.length === 0 && (
+                                        <div className="sugestao-item sugestao-info">Nenhum cliente encontrado</div>
+                                    )}
+
+                                    {!buscandoClientes && sugestoesClientes.map((cliente) => (
+                                        <div
+                                            key={cliente.id}
+                                            className="sugestao-item"
+                                            onClick={() => handleSelecionarClienteFiltro(cliente)}
+                                        >
+                                            <div className="sugestao-nome">{cliente.nome}</div>
+                                            {(cliente.telefone || cliente.email) && (
+                                                <div className="sugestao-detalhe">
+                                                    {cliente.telefone || cliente.email}
+                                                </div>
+                                            )}
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+                        {clienteSelecionado && (
+                            <small className="cliente-filtro-confirmado">✅ Filtrando por: {clienteSelecionado.nome}</small>
+                        )}
+                    </div>
 
                     <div className="campo">
                         <label>Status:</label>
@@ -493,7 +661,7 @@ const ContasReceber = () => {
                             placeholder="Buscar por descrição..."
                         />
                     </div>
-                </div >
+                </div>
 
                 <div className="filtros-acoes">
                     <button onClick={aplicarFiltros} className="btn-secondary">
@@ -503,148 +671,150 @@ const ContasReceber = () => {
                         🗑️ Limpar
                     </button>
                 </div>
-            </div >
+            </div>
 
             {/* Lista de Contas */}
-            < div className="contas-lista" >
+            <div className="contas-lista">
                 {loading && <div className="loading">🔄 Carregando...</div>}
 
-                {
-                    !loading && contas.length === 0 && (
-                        <div className="empty-state">
-                            <p>📋 Nenhuma conta a receber encontrada</p>
-                            <button onClick={novaConta} className="btn-primary">
-                                ➕ Cadastrar Primeira Conta
-                            </button>
-                        </div>
-                    )
-                }
+                {!loading && !buscou && (
+                    <div className="empty-state">
+                        <p>🔍 Escolha os filtros desejados (cliente, status, período...) e clique em "Filtrar" para buscar as contas.</p>
+                    </div>
+                )}
 
-                {
-                    !loading && contas.length > 0 && (
-                        <>
-                            <div className="contas-table">
-                                <div className="table-header">
-                                    <div>Cliente</div>
-                                    <div>Descrição</div>
-                                    <div>Valor</div>
-                                    <div>Vencimento</div>
-                                    <div>Status</div>
-                                    <div>Ações</div>
-                                </div>
+                {!loading && buscou && contas.length === 0 && (
+                    <div className="empty-state">
+                        <p>📋 Nenhuma conta a receber encontrada para esses filtros</p>
+                        <button onClick={novaConta} className="btn-primary">
+                            ➕ Cadastrar Nova Conta
+                        </button>
+                    </div>
+                )}
 
-                                {contas.map(conta => (
-                                    <div key={conta.id} className="table-row">
-                                        <div className="conta-cliente">
-                                            <strong>{conta.cliente_nome}</strong>
-                                            {conta.cliente_documento && (
-                                                <small>{conta.cliente_documento}</small>
-                                            )}
-                                        </div>
-
-                                        <div className="conta-descricao">
-                                            <strong>{conta.descricao}</strong>
-                                            {conta.numero_documento && (
-                                                <small>Doc: {conta.numero_documento}</small>
-                                            )}
-                                        </div>
-
-                                        <div className="conta-valor">
-                                            <div className="valor-original">
-                                                {formatarMoeda(conta.valor_original)}
-                                            </div>
-                                            {conta.valor_recebido > 0 && (
-                                                <small className="valor-recebido">
-                                                    Recebido: {formatarMoeda(conta.valor_recebido)}
-                                                </small>
-                                            )}
-                                            {conta.valor_pendente > 0 && (
-                                                <small className="valor-pendente">
-                                                    Pendente: {formatarMoeda(conta.valor_pendente)}
-                                                </small>
-                                            )}
-                                        </div>
-
-                                        <div className="conta-vencimento">
-                                            <div>{formatarData(conta.data_vencimento)}</div>
-                                            <small className={conta.status === 'vencido' ? 'text-danger' : ''}>
-                                                {calcularDiasVencimento(conta.data_vencimento)}
-                                            </small>
-                                        </div>
-
-                                        <div>
-                                            <span
-                                                className="badge"
-                                                style={{ backgroundColor: getStatusColor(conta.status), color: 'white' }}
-                                            >
-                                                {conta.status_texto}
-                                            </span>
-                                        </div>
-
-                                        <div className="acoes">
-                                            {conta.status !== 'pago' && conta.status !== 'cancelado' && (
-                                                <button
-                                                    onClick={() => abrirModalPagamento(conta)}
-                                                    className="btn-small btn-success"
-                                                    title="Receber"
-                                                >
-                                                    💰
-                                                </button>
-                                            )}
-
-                                            {conta.status !== 'pago' && (
-                                                <button
-                                                    onClick={() => editarConta(conta.id)}
-                                                    className="btn-small btn-secondary"
-                                                    title="Editar"
-                                                >
-                                                    ✏️
-                                                </button>
-                                            )}
-
-                                            {conta.status !== 'pago' && conta.status !== 'cancelado' && (
-                                                <button
-                                                    onClick={() => cancelarConta(conta.id, conta.descricao)}
-                                                    className="btn-small btn-danger"
-                                                    title="Cancelar"
-                                                >
-                                                    ❌
-                                                </button>
-                                            )}
-                                        </div>
-                                    </div>
-                                ))}
+                {!loading && buscou && contas.length > 0 && (
+                    <>
+                        <div className="contas-table">
+                            <div className="table-header">
+                                <div>Cliente</div>
+                                <div>Descrição</div>
+                                <div>Valor</div>
+                                <div>Vencimento</div>
+                                <div>Status</div>
+                                <div>Ações</div>
                             </div>
 
-                            {/* Paginação */}
-                            {paginacao.total_paginas > 1 && (
-                                <div className="paginacao">
-                                    <button
-                                        onClick={() => carregarContas(paginacao.pagina_atual - 1)}
-                                        disabled={paginacao.pagina_atual === 1}
-                                        className="btn-outline btn-small"
-                                    >
-                                        ⬅️ Anterior
-                                    </button>
+                            {contas.map(conta => (
+                                <div key={conta.id} className="table-row">
+                                    <div className="conta-cliente">
+                                        <strong>{conta.cliente_nome}</strong>
+                                        {conta.cliente_documento && (
+                                            <small>{conta.cliente_documento}</small>
+                                        )}
+                                    </div>
 
-                                    <span>
-                                        Página {paginacao.pagina_atual} de {paginacao.total_paginas}
-                                        ({paginacao.total} contas)
-                                    </span>
+                                    <div className="conta-descricao">
+                                        <strong>{conta.descricao}</strong>
+                                        {conta.numero_documento && (
+                                            <small>Doc: {conta.numero_documento}</small>
+                                        )}
+                                    </div>
 
-                                    <button
-                                        onClick={() => carregarContas(paginacao.pagina_atual + 1)}
-                                        disabled={paginacao.pagina_atual === paginacao.total_paginas}
-                                        className="btn-outline btn-small"
-                                    >
-                                        Próxima ➡️
-                                    </button>
+                                    <div className="conta-valor">
+                                        <div className="valor-original">
+                                            {formatarMoeda(conta.valor_original)}
+                                        </div>
+                                        {conta.valor_recebido > 0 && (
+                                            <small className="valor-recebido">
+                                                Recebido: {formatarMoeda(conta.valor_recebido)}
+                                            </small>
+                                        )}
+                                        {conta.valor_pendente > 0 && (
+                                            <small className="valor-pendente">
+                                                Pendente: {formatarMoeda(conta.valor_pendente)}
+                                            </small>
+                                        )}
+                                    </div>
+
+                                    <div className="conta-vencimento">
+                                        <div>{formatarData(conta.data_vencimento)}</div>
+                                        <small className={conta.status === 'vencido' ? 'text-danger' : ''}>
+                                            {calcularDiasVencimento(conta.data_vencimento)}
+                                        </small>
+                                    </div>
+
+                                    <div>
+                                        <span
+                                            className="badge"
+                                            style={{ backgroundColor: getStatusColor(conta.status), color: 'white' }}
+                                        >
+                                            {conta.status_texto}
+                                        </span>
+                                    </div>
+
+                                    <div className="acoes">
+                                        {conta.status !== 'pago' && conta.status !== 'cancelado' && (
+                                            <button
+                                                onClick={() => abrirModalPagamento(conta)}
+                                                className="btn-small btn-success"
+                                                title="Receber"
+                                            >
+                                                💰
+                                            </button>
+                                        )}
+
+                                        {conta.status !== 'pago' && (
+                                            <button
+                                                onClick={() => editarConta(conta.id)}
+                                                className="btn-small btn-secondary"
+                                                title="Editar"
+                                            >
+                                                ✏️
+                                            </button>
+                                        )}
+
+                                        {conta.status !== 'pago' && conta.status !== 'cancelado' && (
+                                            <button
+                                                onClick={() => cancelarConta(conta.id, conta.descricao)}
+                                                className="btn-small btn-danger"
+                                                title="Cancelar"
+                                            >
+                                                ❌
+                                            </button>
+                                        )}
+                                    </div>
                                 </div>
-                            )}
-                        </>
-                    )
-                }
-            </div >
+                            ))}
+                        </div>
+
+                        {/* Paginação */}
+                        {paginacao.total_paginas > 1 && (
+                            <div className="paginacao">
+                                <button
+                                    onClick={() => carregarContas(paginacao.pagina_atual - 1)}
+                                    disabled={paginacao.pagina_atual === 1}
+                                    className="btn-outline btn-small"
+                                >
+                                    ⬅️ Anterior
+                                </button>
+
+                                <span>
+                                    Página {paginacao.pagina_atual} de {paginacao.total_paginas}
+                                    ({paginacao.total} contas)
+                                </span>
+
+                                <button
+                                    onClick={() => carregarContas(paginacao.pagina_atual + 1)}
+                                    disabled={paginacao.pagina_atual === paginacao.total_paginas}
+                                    className="btn-outline btn-small"
+                                >
+                                    Próxima ➡️
+                                </button>
+                            </div>
+                        )}
+                    </>
+                )}
+            </div>
 
             {/* Modal de Cadastro/Edição */}
             {
@@ -676,7 +846,7 @@ const ContasReceber = () => {
                                                 required
                                             >
                                                 <option value="">Selecione o cliente</option>
-                                                {clientes.map(cliente => (
+                                                {clientesForm.map(cliente => (
                                                     <option key={cliente.id} value={cliente.id}>
                                                         {cliente.nome}
                                                     </option>
@@ -1150,6 +1320,7 @@ const ContasReceber = () => {
                 .campo {
                     display: flex;
                     flex-direction: column;
+                    position: relative;
                 }
 
                 .campo label {
@@ -1173,6 +1344,99 @@ const ContasReceber = () => {
                     outline: none;
                     border-color: #3182ce;
                     box-shadow: 0 0 0 3px rgba(49, 130, 206, 0.1);
+                }
+
+                .campo-busca-cliente {
+                    position: relative;
+                }
+
+                .busca-cliente-wrapper {
+                    position: relative;
+                }
+
+                .busca-cliente-input {
+                    width: 100%;
+                    padding: 8px 32px 8px 12px;
+                    border: 1px solid #ddd;
+                    border-radius: 6px;
+                    font-size: 14px;
+                    box-sizing: border-box;
+                }
+
+                .busca-cliente-input:focus {
+                    outline: none;
+                    border-color: #3182ce;
+                    box-shadow: 0 0 0 3px rgba(49, 130, 206, 0.1);
+                }
+
+                .btn-limpar-cliente {
+                    position: absolute;
+                    right: 6px;
+                    top: 50%;
+                    transform: translateY(-50%);
+                    background: none;
+                    border: none;
+                    color: #999;
+                    cursor: pointer;
+                    font-size: 14px;
+                    padding: 4px;
+                }
+
+                .btn-limpar-cliente:hover {
+                    color: #333;
+                }
+
+                .sugestoes-clientes {
+                    position: absolute;
+                    top: calc(100% + 2px);
+                    left: 0;
+                    right: 0;
+                    background: white;
+                    border: 1px solid #ddd;
+                    border-radius: 6px;
+                    box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+                    z-index: 50;
+                    max-height: 240px;
+                    overflow-y: auto;
+                }
+
+                .sugestao-item {
+                    padding: 10px 12px;
+                    cursor: pointer;
+                    border-bottom: 1px solid #f0f0f0;
+                }
+
+                .sugestao-item:last-child {
+                    border-bottom: none;
+                }
+
+                .sugestao-item:hover {
+                    background: #f7fafc;
+                }
+
+                .sugestao-info {
+                    cursor: default;
+                    color: #888;
+                    font-size: 13px;
+                }
+
+                .sugestao-info:hover {
+                    background: transparent;
+                }
+
+                .sugestao-nome {
+                    font-weight: 500;
+                    color: #333;
+                }
+
+                .sugestao-detalhe {
+                    font-size: 12px;
+                    color: #777;
+                }
+
+                .cliente-filtro-confirmado {
+                    margin-top: 4px;
+                    color: #2f855a;
                 }
 
                 .filtros-acoes {
@@ -1696,7 +1960,7 @@ const ContasReceber = () => {
                     }
                 }
             `}</style>
-        </div >
+        </div>
     );
 };
 
