@@ -559,8 +559,54 @@ class Caixa
                 $totalSaidasManuais += $saida['valor'];
             }
 
+            // 🆕 Contas a receber quitadas (total ou parcialmente) dentro desta
+            // sessão de caixa. Isso é dinheiro/pix/cartão que entrou fisicamente
+            // no caixa/conta da loja através da tela de Contas a Receber
+            // (ContasReceber::adicionarPagamento(), tabela `pagamentos`) — não
+            // tem pedido por trás, então não aparecia em nenhum lugar do
+            // fechamento, e quando o recebimento era em dinheiro, esse valor
+            // ficava de fora da conferência do caixa (reclamação do Reinaldo).
+            // Fica como seção própria: NÃO soma em total_vendas/total_avista
+            // (não é venda), mas entra na conferência de dinheiro quando a
+            // forma de pagamento registrada foi "Dinheiro".
+            $sqlContasRecebidas = "SELECT pg.valor_pago, pg.forma_pagamento, pg.created_at,
+                                          cr.descricao AS conta_descricao, cr.numero_documento,
+                                          cl.nome AS cliente_nome
+                                   FROM pagamentos pg
+                                   INNER JOIN contas_receber cr ON cr.id = pg.conta_receber_id
+                                   LEFT JOIN clientes cl ON cl.id = cr.cliente_id
+                                   WHERE pg.created_at BETWEEN ? AND ?
+                                   ORDER BY pg.created_at ASC";
+            $stmt = $this->conn->prepare($sqlContasRecebidas);
+            $stmt->execute([$inicio, $fim]);
+
+            $contasRecebidas = [];
+            $totalContasRecebidas = 0;
+            $totalContasRecebidasDinheiro = 0;
+            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $pg) {
+                $valor = (float) $pg['valor_pago'];
+                // forma_pagamento aqui é texto livre ("Dinheiro", "PIX", ...),
+                // vindo do <select> de Contas a Receber — não é o mesmo enum
+                // de pedido_pagamentos, então comparamos sem diferenciar
+                // maiúsculas/minúsculas.
+                $ehDinheiro = stripos((string) $pg['forma_pagamento'], 'dinheiro') !== false;
+
+                $contasRecebidas[] = [
+                    'cliente_nome'    => $pg['cliente_nome'] ?: 'Cliente não identificado',
+                    'descricao'       => $pg['conta_descricao'],
+                    'forma_pagamento' => $pg['forma_pagamento'],
+                    'valor'           => $valor,
+                ];
+
+                $totalContasRecebidas += $valor;
+                if ($ehDinheiro) {
+                    $totalContasRecebidasDinheiro += $valor;
+                }
+            }
+
             $saldoInicial = (float) $caixa['saldo_inicial'];
-            $saldoDinheiroApurado = $saldoInicial + $totalDinheiro + $totalEntradasManuais - $totalSaidasManuais;
+            $saldoDinheiroApurado = $saldoInicial + $totalDinheiro + $totalContasRecebidasDinheiro
+                + $totalEntradasManuais - $totalSaidasManuais;
 
             return [
                 'success' => true,
@@ -578,6 +624,9 @@ class Caixa
                     'saidas_manuais' => $saidasManuais,
                     'total_entradas_manuais' => $totalEntradasManuais,
                     'total_saidas_manuais' => $totalSaidasManuais,
+                    'contas_recebidas' => $contasRecebidas,
+                    'total_contas_recebidas' => $totalContasRecebidas,
+                    'total_contas_recebidas_dinheiro' => $totalContasRecebidasDinheiro,
                     'saldo_dinheiro_apurado' => $saldoDinheiroApurado,
                 ],
             ];

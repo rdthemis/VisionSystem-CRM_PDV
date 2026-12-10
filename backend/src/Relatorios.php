@@ -700,6 +700,40 @@ class Relatorios
                 $totalSaidas += (float) $saida['valor'];
             }
 
+            // 🆕 Contas a receber quitadas no período — dinheiro/pix/cartão que
+            // entrou pela tela de Contas a Receber (não é venda de pedido, por
+            // isso fica em seção própria, sem entrar em total_geral/total_avista).
+            $sqlContasRecebidas = "
+                SELECT pg.valor_pago, pg.forma_pagamento, pg.created_at,
+                       cr.descricao AS conta_descricao,
+                       cl.nome AS cliente_nome
+                FROM pagamentos pg
+                INNER JOIN contas_receber cr ON cr.id = pg.conta_receber_id
+                LEFT JOIN clientes cl ON cl.id = cr.cliente_id
+                WHERE DATE(pg.created_at) BETWEEN ? AND ?
+                ORDER BY pg.created_at DESC
+            ";
+            $stmtContasRecebidas = $this->db->prepare($sqlContasRecebidas);
+            $stmtContasRecebidas->execute([$dataInicio, $dataFim]);
+
+            $contasRecebidas = [];
+            $totalContasRecebidas = 0;
+            $totalContasRecebidasDinheiro = 0;
+            foreach ($stmtContasRecebidas->fetchAll(PDO::FETCH_ASSOC) as $pg) {
+                $valor = (float) $pg['valor_pago'];
+                $contasRecebidas[] = [
+                    'cliente_nome'    => $pg['cliente_nome'] ?: 'Cliente não identificado',
+                    'descricao'       => $pg['conta_descricao'],
+                    'forma_pagamento' => $pg['forma_pagamento'],
+                    'valor'           => $valor,
+                    'data'            => $pg['created_at'],
+                ];
+                $totalContasRecebidas += $valor;
+                if (stripos((string) $pg['forma_pagamento'], 'dinheiro') !== false) {
+                    $totalContasRecebidasDinheiro += $valor;
+                }
+            }
+
             return [
                 'success' => true,
                 'data' => [
@@ -709,6 +743,7 @@ class Relatorios
                     ],
                     'por_forma_pagamento' => $resultado,
                     'saidas' => $saidas,
+                    'contas_recebidas' => $contasRecebidas,
                     'resumo' => [
                         'total_geral' => $totalGeral,
                         'quantidade_total' => $quantidadeTotal,
@@ -716,6 +751,8 @@ class Relatorios
                         'total_aprazo' => $totalAPrazo,
                         'total_saidas' => $totalSaidas,
                         'quantidade_saidas' => count($saidas),
+                        'total_contas_recebidas' => $totalContasRecebidas,
+                        'total_contas_recebidas_dinheiro' => $totalContasRecebidasDinheiro,
                     ],
                 ],
             ];

@@ -1187,6 +1187,10 @@ const RelatorioFechamentoCaixa = ({ dados }) => {
                     <div className="card-value">{dados.resumo?.quantidade_total || 0}</div>
                     <div className="card-label">Quantidade de Pedidos</div>
                 </div>
+                <div className="resumo-card">
+                    <div className="card-value">{formatarMoeda(dados.resumo?.total_contas_recebidas)}</div>
+                    <div className="card-label">Contas Recebidas</div>
+                </div>
             </div>
 
             <div className="tabela-container">
@@ -1206,6 +1210,36 @@ const RelatorioFechamentoCaixa = ({ dados }) => {
                                 <td>{formatarMoeda(forma.valor_total)}</td>
                             </tr>
                         ))}
+                    </tbody>
+                </table>
+            </div>
+
+            <h4>Contas Recebidas (não entram no total de vendas — é dinheiro/pix/cartão de contas a prazo quitadas no período)</h4>
+            <div className="tabela-container">
+                <table className="tabela-relatorio">
+                    <thead>
+                        <tr>
+                            <th>Data</th>
+                            <th>Cliente</th>
+                            <th>Descrição</th>
+                            <th>Forma de Pagamento</th>
+                            <th>Valor</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {dados.contas_recebidas?.length ? dados.contas_recebidas.map((cr, index) => (
+                            <tr key={index}>
+                                <td>{cr.data ? new Date(cr.data).toLocaleString('pt-BR') : '-'}</td>
+                                <td>{cr.cliente_nome}</td>
+                                <td>{cr.descricao}</td>
+                                <td>{cr.forma_pagamento}</td>
+                                <td>{formatarMoeda(cr.valor)}</td>
+                            </tr>
+                        )) : (
+                            <tr>
+                                <td colSpan="5">Nenhuma conta a receber quitada no período</td>
+                            </tr>
+                        )}
                     </tbody>
                 </table>
             </div>

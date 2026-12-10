@@ -427,6 +427,28 @@ def montar_fechamento(fechamento: dict, empresa: EmpresaConfig) -> bytes:
             p.two_columns(desc[: empresa.colunas - 11], "-" + formatar_valor(float(mov.get("valor", 0) or 0)))
         p.two_columns("TOTAL SAIDAS:", "-" + formatar_valor(float(fechamento.get("total_saidas_manuais", 0) or 0)))
 
+    # Contas a receber quitadas nesta sessão de caixa (dinheiro/pix/cartão
+    # recebido pela tela de Contas a Receber — NÃO é venda de pedido, por
+    # isso fica em seção própria e não entra no "TOTAL VENDIDO" acima, mas
+    # quando o recebimento foi em dinheiro ele entra na conferência da
+    # gaveta mais abaixo).
+    contas_recebidas = fechamento.get("contas_recebidas") or []
+    if contas_recebidas:
+        p.feed(1)
+        p.separator()
+        p.bold(True)
+        p.line("CONTAS RECEBIDAS")
+        p.bold(False)
+        for cr in contas_recebidas:
+            cliente = str(cr.get("cliente_nome") or "Cliente")
+            forma = str(cr.get("forma_pagamento") or "")
+            desc = f"{cliente} ({forma})" if forma else cliente
+            p.two_columns(desc[: empresa.colunas - 11], formatar_valor(float(cr.get("valor", 0) or 0)))
+        p.two_columns(
+            "TOTAL CONTAS RECEBIDAS:",
+            formatar_valor(float(fechamento.get("total_contas_recebidas", 0) or 0)),
+        )
+
     # Reconciliação do dinheiro em espécie
     p.feed(1)
     p.double_separator()
@@ -439,6 +461,9 @@ def montar_fechamento(fechamento: dict, empresa: EmpresaConfig) -> bytes:
         {"valor_total": 0},
     )
     p.two_columns("(+) Vendas em dinheiro:", formatar_valor(float(vendas_dinheiro.get("valor_total", 0) or 0)))
+    contas_recebidas_dinheiro = float(fechamento.get("total_contas_recebidas_dinheiro", 0) or 0)
+    if contas_recebidas_dinheiro:
+        p.two_columns("(+) Contas recebidas em dinheiro:", formatar_valor(contas_recebidas_dinheiro))
     p.two_columns("(+) Entradas manuais:", formatar_valor(float(fechamento.get("total_entradas_manuais", 0) or 0)))
     p.two_columns("(-) Saidas:", formatar_valor(float(fechamento.get("total_saidas_manuais", 0) or 0)))
     p.double_separator()
