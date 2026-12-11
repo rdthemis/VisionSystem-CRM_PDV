@@ -602,6 +602,103 @@ const printService = {
     },
 
     // ========================================
+    //  IMPRESSÃO DA CONTA DO PEDIDO (pré-visualização do cliente,
+    //  antes do pagamento — usada pelo botão "Conta" no PDV)
+    // ========================================
+
+    /**
+     * Imprime a "conta" do pedido (valores para o cliente conferir antes
+     * de pagar) diretamente pelo navegador — mesmo mecanismo já usado
+     * para a comanda de produção e o recibo de venda (window.print()),
+     * sem depender do agente de impressão local nem de nenhuma rota do
+     * backend. Funciona em produção porque quem imprime é o navegador
+     * da máquina onde o caixa está logado, não o servidor.
+     */
+    imprimirContaConsumo: async (pedido, totais) => {
+        try {
+            Logger.info(' Imprimindo conta do pedido:', { info: 'printService.imprimirContaConsumo', pedido });
+            const html = printService.gerarHTMLConta(pedido, totais);
+            return await printService.executarImpressao(html, 'conta');
+        } catch (error) {
+            Logger.error(' Erro ao imprimir conta do pedido:', { erro: error });
+            throw error;
+        }
+    },
+
+    gerarHTMLConta: (pedido, totais) => {
+        const header = HTMLTemplates.getHeader('Conta do Pedido');
+
+        let html = header;
+
+        html += `
+    <div class="secao">
+        <div class="secao-titulo-numero-pedido">CONTA — PEDIDO ${pedido.numero ?? ''}</div>
+        ${pedido.cliente ? `
+        <div class="info-linha">
+            <strong>Cliente:</strong>
+            <span>${pedido.cliente}</span>
+        </div>` : ''}
+        <div class="info-linha-data-hora">
+            <strong>Data/Hora:</strong>
+            <span>${new Date().toLocaleString('pt-BR')}</span>
+        </div>
+    </div>
+
+    <div class="linha-separadora"></div>
+
+    <div class="secao">
+        <div class="secao-titulo">ITENS</div>
+`;
+
+        (pedido.itens || []).forEach(item => {
+            const subtotalItem = (item.quantidade || 1) * (item.preco || 0);
+            html += `
+        <div class="item">
+            <div class="item-linha">
+                <span class="item-descricao">${item.quantidade}x ${item.nome}</span>
+                <strong>${HTMLTemplates.formatarPreco(subtotalItem)}</strong>
+            </div>
+            ${(item.adicionais || []).map((adicional) => `
+                <div class="item-adicional">
+                    + ${adicional.nome}${adicional.preco ? ` — ${HTMLTemplates.formatarPreco((item.quantidade || 1) * adicional.preco)}` : ''}
+                </div>`
+            ).join('')}
+            ${item.observacao ? `<div class="item-observacao">Obs: ${item.observacao}</div>` : ''}
+        </div>
+`;
+        });
+
+        html += `
+    </div>
+
+    <div class="totais">
+        <div class="total-linha">
+            <span>Subtotal:</span>
+            <span>${HTMLTemplates.formatarPreco(totais?.subtotalTotal)}</span>
+        </div>
+        ${totais?.entrega > 0 ? `
+        <div class="total-linha">
+            <span>Entrega:</span>
+            <span>${HTMLTemplates.formatarPreco(totais.entrega)}</span>
+        </div>` : ''}
+        ${totais?.desconto > 0 ? `
+        <div class="total-linha" style="color: #28a745;">
+            <span>Desconto:</span>
+            <span>- ${HTMLTemplates.formatarPreco(totais.desconto)}</span>
+        </div>` : ''}
+        <div class="total-linha total-final">
+            <strong>TOTAL A PAGAR:</strong>
+            <strong>${HTMLTemplates.formatarPreco(totais?.total)}</strong>
+        </div>
+    </div>
+`;
+
+        html += HTMLTemplates.getFooter('Conta não é documento fiscal');
+
+        return html;
+    },
+
+    // ========================================
     //  IMPRESSÃO DE RECIBO DE VENDA
     // ========================================
 

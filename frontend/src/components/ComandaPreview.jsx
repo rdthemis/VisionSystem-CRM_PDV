@@ -19,7 +19,7 @@
  */
 
 import React, { useState, useMemo, useEffect } from 'react';
-import { usePrintComanda } from '../hooks/usePrintComanda';
+import printService from '../services/printService';
 import './ComandaPreview.css';
 import Logger from '../utils/Logger';
 
@@ -62,8 +62,11 @@ const calcularSubtotalItemAdc = (add, item) => {
 // ── Componente Principal ──────────────────────────────────────────
 export default function ComandaPreview({ pedido, onPrint, onClose, config }) {
     const empresa = { ...CONFIG_PADRAO, ...config };
-    const { imprimir, imprimindo, erro, sucesso, limpar } = usePrintComanda();
     const [copias, setCopias] = useState(1);
+    const [imprimindo, setImprimindo] = useState(false);
+    const [erro, setErro] = useState(null);
+    const [sucesso, setSucesso] = useState(false);
+    const limpar = () => { setErro(null); setSucesso(false); };
 
     useEffect(() => {
         if (!pedido) return undefined;
@@ -89,15 +92,27 @@ export default function ComandaPreview({ pedido, onPrint, onClose, config }) {
     }, [pedido]);
 
     // Handler de impressão
+    // 🔧 FIX: imprime direto pelo navegador (mesmo mecanismo já usado na
+    // comanda de produção e no recibo de venda), em vez de chamar a rota
+    // local de impressão (print_comanda.php), que só funcionava quando o
+    // backend rodava na própria loja. Em produção (backend no Railway)
+    // aquela rota não tem acesso à impressora física, então a conta nunca
+    // saía. Quem imprime agora é o navegador da máquina do caixa.
     const handleImprimir = async () => {
         limpar();
-        const resultado = await imprimir({
-            ...pedido,
-            copias,
-            tipo_impressao: 'conta'  // ← marca como conta do cliente
-        });
-        if (resultado.success && onPrint) {
-            onPrint(pedido);
+        setImprimindo(true);
+        try {
+            for (let i = 0; i < copias; i++) {
+                await printService.imprimirContaConsumo(pedido, totais);
+            }
+            setSucesso(true);
+            setTimeout(() => setSucesso(false), 3000);
+            if (onPrint) onPrint(pedido);
+        } catch (error) {
+            Logger.error('Erro ao imprimir conta:', { erro: error });
+            setErro(error?.message || 'Erro ao imprimir conta');
+        } finally {
+            setImprimindo(false);
         }
     };
 
