@@ -6,6 +6,9 @@ const API_BASE_URL = process.env.REACT_APP_API_URL || 'http://localhost:8000';
 class ApiService {
     constructor() {
         this.authToken = null;
+        // Promise da renovação de token em andamento (null quando nenhuma).
+        // Ver refreshToken() para o porquê.
+        this.refreshPromise = null;
     }
 
     /**
@@ -231,8 +234,33 @@ class ApiService {
 
     /**
      * REFRESH TOKEN
+     *
+     * 🔧 FIX: quando o access token (15min) expira durante uso ativo, várias
+     * requisições em paralelo (produtos, categorias, clientes, caixa...)
+     * recebem 401 praticamente ao mesmo tempo. Antes, cada uma chamava este
+     * método de forma independente — e como /auth/refresh ROTACIONA o
+     * refresh token (revoga o usado e emite um novo), a primeira chamada
+     * invalidava o cookie antigo antes das outras conseguirem usá-lo,
+     * fazendo a 2ª/3ª renovação falhar e derrubar a sessão mesmo com o
+     * usuário ativo no sistema. Agora, se já existe uma renovação em
+     * andamento, todo mundo reaproveita a MESMA promise em vez de disputar
+     * a rotação do refresh token.
      */
     async refreshToken() {
+        if (this.refreshPromise) {
+            return this.refreshPromise;
+        }
+
+        this.refreshPromise = this._executarRefreshToken();
+
+        try {
+            return await this.refreshPromise;
+        } finally {
+            this.refreshPromise = null;
+        }
+    }
+
+    async _executarRefreshToken() {
         try {
             // O refresh token vem do cookie httpOnly, não precisa mandar nada no corpo
             const resultado = await this.post('/auth/refresh', {});
@@ -241,7 +269,7 @@ class ApiService {
                 const newToken = resultado.data.accessToken;
                 localStorage.setItem('token', newToken);
                 this.setAuthToken(newToken);
-                
+
                 Logger.info('Token renovado', { info: "Token renovado" });
                 return newToken;
             }

@@ -1,6 +1,7 @@
 // frontend/src/services/produtosService.js
 
 import axios from 'axios';
+import apiService from './apiService';
 import Logger from '../utils/Logger';
 
 const API_BASE_URL = process.env.REACT_APP_API_URL || 'http://localhost:8000';
@@ -18,7 +19,7 @@ api.interceptors.response.use(
     }
 );
 
-const fetchWithAuth = async (url, options = {}) => {
+const fetchWithAuth = async (url, options = {}, isRetry = false) => {
     const token = localStorage.getItem('token');
 
     const config = {
@@ -33,11 +34,20 @@ const fetchWithAuth = async (url, options = {}) => {
     try {
         const response = await fetch(`${API_BASE_URL}${url}`, config);
 
-        if (response.status === 401) {
-            localStorage.removeItem('token');
-            localStorage.removeItem('user');
-            window.location.reload();
-            return null;
+        // 🔧 FIX: antes isso derrubava a sessão na hora (limpava o storage e
+        // recarregava a página) em qualquer 401, sem nem tentar renovar o
+        // token — diferente do apiService, que sabe renovar. Como cada tela
+        // do PDV usa vários serviços desses em paralelo, bastava UM deles
+        // pegar o token expirado pra matar a sessão mesmo com o usuário
+        // ativo, e cada arquivo tinha seu próprio jeito de "deslogar" (uns
+        // recarregavam a página atual, outro mandava pra /login) — por isso
+        // às vezes voltava pra /pdv e às vezes pra /login. Agora tenta
+        // renovar (via apiService, que evita renovar 2x em paralelo) e
+        // repete a chamada; se a renovação falhar, quem desloga/redireciona
+        // é sempre o apiService.logout(), nunca este arquivo.
+        if (response.status === 401 && !isRetry) {
+            await apiService.refreshToken();
+            return fetchWithAuth(url, options, true);
         }
 
         const text = await response.text();

@@ -1,6 +1,7 @@
 // frontend/src / services / categoriesService.js
 
 import axios from 'axios';
+import apiService from './apiService';
 import Logger from '../utils/Logger';
 
 // Configuração da API
@@ -24,7 +25,7 @@ api.interceptors.response.use(
 );
 
 // Função para fazer requisições autenticadas
-const fetchWithAuth = async (url, options = {}) => {
+const fetchWithAuth = async (url, options = {}, isRetry = false) => {
     const token = localStorage.getItem('token');
 
     const config = {
@@ -37,12 +38,12 @@ const fetchWithAuth = async (url, options = {}) => {
     }
     try {
         const response = await fetch(`${API_BASE_URL}${url}`, config);
-        // Se token expirou, redirecionar para login
-        if (response.status === 401) {
-            localStorage.removeItem('token');
-            localStorage.removeItem('user');
-            window.location.reload();
-            return null;
+        // Token expirado: tenta renovar (via apiService, que evita renovar
+        // em paralelo em várias telas ao mesmo tempo) e repete a chamada.
+        // Se falhar, quem desloga/redireciona é sempre o apiService.logout().
+        if (response.status === 401 && !isRetry) {
+            await apiService.refreshToken();
+            return fetchWithAuth(url, options, true);
         }
 
         const data = await response.json();
