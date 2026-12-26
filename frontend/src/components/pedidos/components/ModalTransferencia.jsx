@@ -208,11 +208,40 @@ const ModalTransferencia = ({
                       </div>
 
                       {/* Info do item */}
+                      {/* 🔧 FIX: quando há itens do mesmo produto na comanda
+                          mas com adicionais diferentes (cada adição vira uma
+                          linha independente desde a mudança de "somar
+                          quantidade" para "linhas separadas"), eles apareciam
+                          aqui todos iguais — só o nome do produto, sem
+                          adicionais nem observação — e não dava pra saber
+                          qual linha é qual na hora de transferir. Agora mostra
+                          os adicionais e a observação de cada linha, igual já
+                          aparece no carrinho normal (ItemCarrinho.jsx). */}
                       <div className="item-info">
-                        <span className="item-nome">{item.produto_nome}</span>
-                        <span className="item-preco">
-                          {formatarPreco((item.preco_produto || item.preco) * item.quantidade)}
-                        </span>
+                        <div className="item-info-principal">
+                          <span className="item-nome">{item.produto_nome}</span>
+                          <span className="item-preco">
+                            {formatarPreco((item.preco_produto || item.preco) * item.quantidade)}
+                          </span>
+                        </div>
+
+                        {Array.isArray(item.adicionais) && item.adicionais.length > 0 && (
+                          <div className="item-adicionais-lista">
+                            {item.adicionais.flatMap((adicional, idx) =>
+                              Array.from({ length: adicional.quantidade || 1 }, (_, i) => (
+                                <span key={`${idx}-${i}`} className="item-adicional-tag">
+                                  + {adicional.nome}
+                                </span>
+                              ))
+                            )}
+                          </div>
+                        )}
+
+                        {item.observacoes && (
+                          <span className="item-observacao-texto">
+                            <i className="far fa-comment"></i> {item.observacoes}
+                          </span>
+                        )}
                       </div>
 
                       {/* Quantidade a transferir (só aparece quando selecionado e tem mais de 1) */}
