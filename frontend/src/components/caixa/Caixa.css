@@ -360,6 +360,16 @@
     border-left: 4px solid #dc3545;
 }
 
+/* 🆕 Lançamentos vinculados a um pedido abrem o modal de itens ao clicar */
+.movimento-item.movimento-clicavel {
+    cursor: pointer;
+}
+
+.movimento-ver-itens {
+    color: #667eea;
+    font-weight: 600;
+}
+
 .movimento-info {
     flex: 1;
 }

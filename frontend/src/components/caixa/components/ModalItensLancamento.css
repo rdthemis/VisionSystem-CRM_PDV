@@ -1,0 +1,134 @@
+/* ModalItensLancamento.css - itens do pedido por trás de um lançamento */
+
+.itens-lancamento-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.55);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 1000;
+    padding: 20px;
+}
+
+.itens-lancamento-modal {
+    background: #fff;
+    border-radius: 12px;
+    width: 100%;
+    max-width: 420px;
+    max-height: 85vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    box-shadow: 0 15px 40px rgba(0, 0, 0, 0.25);
+}
+
+.itens-lancamento-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 18px 20px;
+    background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+    color: #fff;
+}
+
+.itens-lancamento-header h3 {
+    margin: 0;
+    font-size: 1.1rem;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.itens-lancamento-fechar {
+    background: rgba(255, 255, 255, 0.15);
+    border: none;
+    color: #fff;
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    cursor: pointer;
+    font-size: 1rem;
+    line-height: 1;
+}
+
+.itens-lancamento-fechar:hover {
+    background: rgba(255, 255, 255, 0.3);
+}
+
+.itens-lancamento-corpo {
+    padding: 20px;
+    overflow-y: auto;
+}
+
+.itens-lancamento-status {
+    text-align: center;
+    color: #6c757d;
+    padding: 30px 0;
+}
+
+.itens-lancamento-erro {
+    color: #dc3545;
+}
+
+.itens-lancamento-cliente {
+    margin: 0 0 14px 0;
+    font-size: 0.9rem;
+    color: #333;
+}
+
+.itens-lancamento-lista {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.itens-lancamento-item {
+    padding-bottom: 12px;
+    border-bottom: 1px dashed #e0e0e0;
+}
+
+.itens-lancamento-item:last-child {
+    border-bottom: none;
+    padding-bottom: 0;
+}
+
+.itens-lancamento-item-linha {
+    display: flex;
+    justify-content: space-between;
+    font-weight: 600;
+    color: #333;
+}
+
+.itens-lancamento-adicional {
+    display: flex;
+    justify-content: space-between;
+    padding-left: 14px;
+    font-size: 0.85rem;
+    color: #495057;
+}
+
+.itens-lancamento-obs {
+    padding-left: 14px;
+    font-size: 0.8rem;
+    font-style: italic;
+    color: #868e96;
+    margin-top: 2px;
+}
+
+.itens-lancamento-total {
+    display: flex;
+    justify-content: space-between;
+    font-size: 1.1rem;
+    font-weight: 700;
+    color: #333;
+    margin-top: 18px;
+    padding-top: 14px;
+    border-top: 2px solid #e9ecef;
+}
+
+.itens-lancamento-pagamento {
+    margin: 10px 0 0 0;
+    font-size: 0.85rem;
+    color: #495057;
+}
