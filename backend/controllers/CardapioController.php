@@ -56,11 +56,16 @@ class CardapioController
     public function produtos(): void
     {
         // TODO: ajustar tabela/colunas (categoria_id, descricao...)
+        // 🔧 FIX: filtrava só produtos.ativo, não categorias.ativo — um
+        // produto de categoria desativada continuava aparecendo no cardápio
+        // público, igual o mesmo bug no catálogo do PDV (Produto::
+        // buscarTodos()).
         $rows = $this->db->query(
-            "SELECT id, categoria_id, nome, descricao, preco
-               FROM produtos
-              WHERE ativo = 1
-              ORDER BY nome"
+            "SELECT p.id, p.categoria_id, p.nome, p.descricao, p.preco
+               FROM produtos p
+               INNER JOIN categorias c ON p.categoria_id = c.id
+              WHERE p.ativo = 1 AND c.ativo = 1
+              ORDER BY p.nome"
         )->fetchAll(PDO::FETCH_ASSOC);
 
         // Vínculo por CATEGORIA: o produto herda os adicionais

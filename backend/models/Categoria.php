@@ -19,12 +19,18 @@ class Categoria
         $this->conn = $db;
     }
 
-    // Buscar todas as categorias ativas
+    // Buscar todas as categorias (ativas e inativas)
+    // 🔧 FIX: este método é o único usado pela tela de administração de
+    // categorias (/categorias GET, sem filtro). Com "WHERE ativo = 1", assim
+    // que o usuário desativava uma categoria ela sumia da própria tela de
+    // gerenciamento — sem jeito de reabri-la para reativar. Quem precisa de
+    // só categorias ativas é o cardápio público (CardapioController::
+    // categorias(), que já tem seu próprio filtro) e o catálogo do PDV, que
+    // filtra a partir dos produtos retornados por Produto::buscarTodos().
     public function buscarTodas()
     {
-        $query = 'SELECT id, nome, descricao, ativo, created_at, updated_at 
-                  FROM ' . $this->table_name . ' 
-                  WHERE ativo = 1 
+        $query = 'SELECT id, nome, descricao, ativo, created_at, updated_at
+                  FROM ' . $this->table_name . '
                   ORDER BY nome';
 
         $stmt = $this->conn->prepare($query);

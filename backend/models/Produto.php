@@ -25,15 +25,20 @@ class Produto
     }
 
     // Buscar todos os produtos ativos com nome da categoria
+    // 🔧 FIX: filtrava só p.ativo (o produto), nunca c.ativo (a categoria).
+    // O catálogo do PDV (Pedidos.jsx) monta as abas de categoria a partir do
+    // categoria_nome destes produtos — então uma categoria desativada
+    // continuava aparecendo inteira (aba + produtos) porque os produtos
+    // dentro dela nunca tiveram o próprio "ativo" tocado.
     public function buscarTodos()
     {
-        $query = 'SELECT 
+        $query = 'SELECT
                     p.id, p.nome, p.descricao, p.preco, p.imagem,
                     p.categoria_id, p.ativo, p.created_at, p.updated_at,
                     c.nome as categoria_nome
                   FROM '.$this->table_name.' p
-                  LEFT JOIN categorias c ON p.categoria_id = c.id
-                  WHERE p.ativo = 1 
+                  INNER JOIN categorias c ON p.categoria_id = c.id
+                  WHERE p.ativo = 1 AND c.ativo = 1
                   ORDER BY p.nome';
 
         $stmt = $this->conn->prepare($query);
@@ -50,8 +55,8 @@ class Produto
                     p.categoria_id, p.ativo, p.created_at, p.updated_at,
                     c.nome as categoria_nome
                   FROM '.$this->table_name.' p
-                  LEFT JOIN categorias c ON p.categoria_id = c.id
-                  WHERE p.ativo = 1 AND p.categoria_id = :categoria_id
+                  INNER JOIN categorias c ON p.categoria_id = c.id
+                  WHERE p.ativo = 1 AND c.ativo = 1 AND p.categoria_id = :categoria_id
                   ORDER BY p.nome';
 
         $stmt = $this->conn->prepare($query);
@@ -202,9 +207,9 @@ class Produto
                     c.nome as categoria_nome,
                     COALESCE(SUM(pi.quantidade), 0) as total_vendido
                   FROM '.$this->table_name.' p
-                  LEFT JOIN categorias c ON p.categoria_id = c.id
+                  INNER JOIN categorias c ON p.categoria_id = c.id
                   LEFT JOIN pedido_itens pi ON p.id = pi.produto_id
-                  WHERE p.ativo = 1
+                  WHERE p.ativo = 1 AND c.ativo = 1
                   GROUP BY p.id, p.nome, p.preco, p.imagem, c.nome
                   ORDER BY total_vendido DESC
                   LIMIT :limite';

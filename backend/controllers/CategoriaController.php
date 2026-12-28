@@ -105,7 +105,29 @@ class CategoriaController
             $this->categoria->ativo = $dados['ativo'] ?? true;
 
             // Criar categoria
-            $this->categoria->criar();
+            // 🔧 FIX: este método nunca respondia nada (nem em sucesso, nem
+            // em falha) — o corpo da resposta HTTP ficava vazio, e o
+            // frontend quebrava com "Unexpected end of JSON input" ao tentar
+            // ler um JSON que não existe.
+            if ($this->categoria->criar()) {
+                http_response_code(201);
+                echo json_encode([
+                    'success' => true,
+                    'message' => 'Categoria criada com sucesso',
+                    'data' => [
+                        'id' => $this->categoria->id,
+                        'nome' => $this->categoria->nome,
+                        'descricao' => $this->categoria->descricao,
+                        'ativo' => (bool) $this->categoria->ativo,
+                    ],
+                ]);
+            } else {
+                http_response_code(500);
+                echo json_encode([
+                    'success' => false,
+                    'message' => 'Erro ao criar categoria',
+                ]);
+            }
         } catch (Exception $e) {
             sendErrorResponse('Erro ao criar categoria: ' . $e->getMessage(), 500);
         }
@@ -123,13 +145,38 @@ class CategoriaController
             }
 
             // Definir propriedades
+            // 🔧 FIX: "?? 1" só cai no padrão quando a chave não existe ou é
+            // null — um "ativo": false enviado pelo frontend chega aqui
+            // intacto como false, então isso em si já funcionava. O problema
+            // real era a falta de resposta (ver abaixo).
             $this->categoria->id = $dados['id'];
             $this->categoria->nome = $dados['nome'];
             $this->categoria->descricao = $dados['descricao'] ?? '';
             $this->categoria->ativo = $dados['ativo'] ?? 1;
 
             // Atualizar categoria
-            $this->categoria->atualizar();
+            // 🔧 FIX: idem — nunca respondia nada, causando o
+            // "Unexpected end of JSON input" sempre que o PUT chegava aqui
+            // (não só ao desmarcar "ativo", em qualquer edição).
+            if ($this->categoria->atualizar()) {
+                http_response_code(200);
+                echo json_encode([
+                    'success' => true,
+                    'message' => 'Categoria atualizada com sucesso',
+                    'data' => [
+                        'id' => $this->categoria->id,
+                        'nome' => $this->categoria->nome,
+                        'descricao' => $this->categoria->descricao,
+                        'ativo' => (bool) $this->categoria->ativo,
+                    ],
+                ]);
+            } else {
+                http_response_code(500);
+                echo json_encode([
+                    'success' => false,
+                    'message' => 'Erro ao atualizar categoria',
+                ]);
+            }
         } catch (Exception $e) {
             sendErrorResponse('Erro ao atualizar categoria: ' . $e->getMessage(), 500);
         }
@@ -149,7 +196,20 @@ class CategoriaController
             $this->categoria->id = $dados['id'];
 
             // Deletar categoria
-            $this->categoria->deletar();
+            // 🔧 FIX: idem — nunca respondia nada.
+            if ($this->categoria->deletar()) {
+                http_response_code(200);
+                echo json_encode([
+                    'success' => true,
+                    'message' => 'Categoria excluída com sucesso',
+                ]);
+            } else {
+                http_response_code(500);
+                echo json_encode([
+                    'success' => false,
+                    'message' => 'Erro ao excluir categoria',
+                ]);
+            }
         } catch (Exception $e) {
             sendErrorResponse('Erro ao excluir categoria: ' . $e->getMessage(), 500);
         }

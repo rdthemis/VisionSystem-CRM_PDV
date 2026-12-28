@@ -93,26 +93,27 @@ const categoriasService = {
         }
     },
 
-    // Criar nova categoria - VERSÃO CORRIGIDA
+    // Criar nova categoria
+    // 🔧 CORREÇÃO: criar()/atualizar() retornam uma única categoria em
+    // "data" (objeto), não uma lista — diferente de buscarTodas(). O código
+    // antigo só aceitava Array.isArray(response.data), então mesmo uma
+    // resposta de sucesso válida caía no "else" e era tratada como erro.
     criar: async (categoria) => {
         try {
             const response = await fetchWithAuth('/categorias', {
                 method: 'POST',
                 body: JSON.stringify(categoria)
             });
-             
-            // 🔧 CORREÇÃO: Extrair apenas o array de dados
-            if (response && response.success && Array.isArray(response.data)) {
-                return response.data; // Retorna apenas o array
-            } else if (Array.isArray(response)) {
-                return response; // Se já é um array, retorna direto
+
+            if (response && response.success) {
+                return response.data;
             } else {
-                Logger.error('Resposta inesperada da API:', {erro: response});
-                return []; // Retorna array vazio em caso de erro
+                Logger.error('Erro retornado pela API:', {erro: response});
+                throw new Error(response?.message || 'Erro ao criar categoria');
             }
         } catch (error) {
             Logger.error('Erro ao criar categorias:', {erro: error});
-            throw new Error('Erro ao criar categorias');
+            throw error instanceof Error ? error : new Error('Erro ao criar categorias');
         }
     },
 
@@ -124,18 +125,15 @@ const categoriasService = {
                 body: JSON.stringify(categoria)
             });
 
-            // 🔧 CORREÇÃO: Extrair apenas o array de dados
-            if (response && response.success && Array.isArray(response.data)) {
-                return response.data; // Retorna apenas o array
-            } else if (Array.isArray(response)) {
-                return response; // Se já é um array, retorna direto
+            if (response && response.success) {
+                return response.data;
             } else {
-                Logger.error('Resposta inesperada da API:', {erro: response});
-                return []; // Retorna array vazio em caso de erro
+                Logger.error('Erro retornado pela API:', {erro: response});
+                throw new Error(response?.message || 'Erro ao atualizar categoria');
             }
         } catch (error) {
             Logger.error('Erro ao atualizar categorias:', {erro: error});
-            throw new Error('Erro ao atualizar categorias');
+            throw error instanceof Error ? error : new Error('Erro ao atualizar categorias');
         }
     },
 
