@@ -101,8 +101,8 @@ const Adicionais = () => {
                 return;
             }
 
-            if (!formData.preco || isNaN(formData.preco) || parseFloat(formData.preco) <= 0) {
-                alert('Preço deve ser um número válido maior que zero');
+            if (formData.preco === '' || isNaN(formData.preco) || parseFloat(formData.preco) < 0) {
+                alert('Preço deve ser um número válido (pode ser R$ 0,00)');
                 return;
             }
 
