@@ -66,7 +66,11 @@ class AdicionalController
                 ];
             }
 
-            if (empty($dados['preco']) || !is_numeric($dados['preco'])) {
+            // 🔧 FIX: empty() trata 0/"0" como vazio, então um adicional
+            // gratuito (R$ 0,00) era sempre rejeitado aqui mesmo depois de
+            // liberado no frontend. Validar presença e negatividade, não
+            // "vazio".
+            if (!isset($dados['preco']) || $dados['preco'] === '' || !is_numeric($dados['preco']) || $dados['preco'] < 0) {
                 return [
                     'success' => false,
                     'message' => 'Preço válido é obrigatório',
@@ -129,7 +133,9 @@ class AdicionalController
                 ];
             }
 
-            if (empty($dados['preco']) || !is_numeric($dados['preco'])) {
+            // 🔧 FIX: mesma correção do criar() — empty() tratava 0 como
+            // vazio e bloqueava adicional gratuito.
+            if (!isset($dados['preco']) || $dados['preco'] === '' || !is_numeric($dados['preco']) || $dados['preco'] < 0) {
                 return [
                     'success' => false,
                     'message' => 'Preço válido é obrigatório',
